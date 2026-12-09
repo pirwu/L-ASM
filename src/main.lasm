@@ -1,0 +1,1293 @@
+extern fopen
+extern fseek
+extern ftell
+extern fread
+extern fwrite
+extern fclose
+extern malloc
+extern free
+extern memset
+extern memcpy
+extern strlen
+extern strcmp
+extern strchr
+extern strrchr
+extern strcpy
+extern strcat
+extern printf
+extern exit
+
+extern sec_code_ptr
+extern sec_code_size
+extern sec_data_ptr
+extern sec_data_size
+extern sec_rodata_ptr
+extern sec_rodata_size
+extern bss_size
+
+extern sym_table_ptr
+extern sym_count
+extern reloc_table_ptr
+extern reloc_count
+
+extern current_pass
+extern current_sec
+extern current_line
+
+extern fatal_err
+extern init_state
+extern find_symbol
+extern get_or_add_symbol
+extern define_label
+extern get_sec_offset
+extern emit_byte_to_sec
+extern add_reloc
+extern trim_str
+extern parse_number
+extern parse_operand
+extern assemble_instruction
+
+global main
+
+.rodata
+    usage_msg:          db "Usage: lasm <input.lasm> [-o output.obj]", 10, 0
+    done_fmt:           db "L-ASM (Self-Hosted): '%s' -> '%s' (code: %u B, data: %u B, rodata: %u B, bss: %u B)", 10, 0
+    mode_rb:            db "rb", 0
+    mode_wb:            db "wb", 0
+    ext_obj:            db ".obj", 0
+    opt_o:              db "-o", 0
+    sym_main:           db "main", 0
+
+    dir_code:           db ".code", 0
+    dir_text:           db ".text", 0
+    dir_data:           db ".data", 0
+    dir_rodata:         db ".rodata", 0
+    dir_bss:            db ".bss", 0
+    dir_extern:         db "extern", 0
+    dir_global:         db "global", 0
+    dir_export:         db "export", 0
+
+    dir_db:             db "db", 0
+    dir_dw:             db "dw", 0
+    dir_dd:             db "dd", 0
+    dir_dq:             db "dq", 0
+    dir_resb:           db "resb", 0
+    dir_resw:           db "resw", 0
+    dir_resd:           db "resd", 0
+    dir_resq:           db "resq", 0
+
+    sec_name_text:      db ".text", 0, 0, 0
+    sec_name_data:      db ".data", 0, 0, 0
+    sec_name_rdata:     db ".rdata", 0, 0
+    sec_name_bss:       db ".bss", 0, 0, 0, 0
+
+    err_open_in:        db "Cannot open input file", 0
+    err_open_out:       db "Cannot open output file", 0
+    err_bss_dir:        db "Only resb/resw/resd/resq allowed in .bss", 0
+    err_bss_cnt:        db "Invalid count in .bss", 0
+    err_data_sec:       db "Data definitions must be inside .data or .rodata", 0
+    err_str_db:         db "String literals only allowed in db", 0
+    err_unterm_str:     db "Unterminated string literal", 0
+    err_bad_dval:       db "Invalid data value", 0
+    err_empty_lbl:      db "Empty label name", 0
+    err_inst_sec:       db "Instructions are only allowed in .code section", 0
+    err_undef_sym:      db "Undefined symbol (missing extern?)", 0
+
+.code
+strdup_custom:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    sub sp, 32
+
+    mov r7, r1
+    call strlen
+    mov r8, r0
+    inc r8
+    mov r1, r8
+    call malloc
+    mov r1, r0
+    mov r2, r7
+    mov r3, r8
+    call memcpy
+
+    add sp, 32
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+parse_data_directive:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    sub sp, 176
+
+    mov r7, r1
+    mov r8, r2
+
+    mov r9, 0
+    mov r10, 0
+
+    mov r1, r7
+    lea r2, dir_db
+    call strcmp
+    cmp r0, 0
+    jne .pdd_chk_dw
+    mov r9, 1
+    jmp .pdd_dir_ok
+.pdd_chk_dw:
+    mov r1, r7
+    lea r2, dir_dw
+    call strcmp
+    cmp r0, 0
+    jne .pdd_chk_dd
+    mov r9, 2
+    jmp .pdd_dir_ok
+.pdd_chk_dd:
+    mov r1, r7
+    lea r2, dir_dd
+    call strcmp
+    cmp r0, 0
+    jne .pdd_chk_dq
+    mov r9, 4
+    jmp .pdd_dir_ok
+.pdd_chk_dq:
+    mov r1, r7
+    lea r2, dir_dq
+    call strcmp
+    cmp r0, 0
+    jne .pdd_chk_resb
+    mov r9, 8
+    jmp .pdd_dir_ok
+.pdd_chk_resb:
+    mov r1, r7
+    lea r2, dir_resb
+    call strcmp
+    cmp r0, 0
+    jne .pdd_chk_resw
+    mov r9, 1
+    mov r10, 1
+    jmp .pdd_dir_ok
+.pdd_chk_resw:
+    mov r1, r7
+    lea r2, dir_resw
+    call strcmp
+    cmp r0, 0
+    jne .pdd_chk_resd
+    mov r9, 2
+    mov r10, 1
+    jmp .pdd_dir_ok
+.pdd_chk_resd:
+    mov r1, r7
+    lea r2, dir_resd
+    call strcmp
+    cmp r0, 0
+    jne .pdd_chk_resq
+    mov r9, 4
+    mov r10, 1
+    jmp .pdd_dir_ok
+.pdd_chk_resq:
+    mov r9, 8
+    mov r10, 1
+
+.pdd_dir_ok:
+    mov r0, dword [current_sec]
+    cmp r0, 4
+    jne .pdd_not_bss
+
+    cmp r10, 1
+    je .pdd_bss_ok
+    lea r1, err_bss_dir
+    call fatal_err
+.pdd_bss_ok:
+    mov r1, r8
+    call trim_str
+    mov r1, r0
+    lea r2, [bp - 160]
+    call parse_number
+    cmp r0, 1
+    jne .pdd_bss_err
+    mov r0, qword [bp - 160]
+    cmp r0, 0
+    jl .pdd_bss_err
+    imul r0, r9
+    add dword [bss_size], r0
+    jmp .pdd_done
+.pdd_bss_err:
+    lea r1, err_bss_cnt
+    call fatal_err
+
+.pdd_not_bss:
+    cmp r10, 0
+    jne .pdd_sec_err
+    cmp r0, 2
+    je .pdd_loop
+    cmp r0, 3
+    je .pdd_loop
+.pdd_sec_err:
+    lea r1, err_data_sec
+    call fatal_err
+
+.pdd_loop:
+    movzx r0, byte [r8]
+    cmp r0, 0
+    je .pdd_done
+    cmp r0, 32
+    je .pdd_skip
+    cmp r0, 9
+    je .pdd_skip
+    cmp r0, ','
+    je .pdd_skip
+    jmp .pdd_item
+.pdd_skip:
+    inc r8
+    jmp .pdd_loop
+
+.pdd_item:
+    cmp r0, '"'
+    jne .pdd_num_or_lbl
+
+    cmp r9, 1
+    je .pdd_str_ok
+    lea r1, err_str_db
+    call fatal_err
+.pdd_str_ok:
+    inc r8
+.pdd_str_loop:
+    movzx r11, byte [r8]
+    cmp r11, 0
+    je .pdd_str_unterm
+    cmp r11, '"'
+    je .pdd_str_end
+    inc r8
+    cmp r11, 92
+    jne .pdd_str_emit
+    movzx r12, byte [r8]
+    cmp r12, 0
+    je .pdd_str_unterm
+    inc r8
+    cmp r12, 'n'
+    jne .pdd_esc_r
+    mov r11, 10
+    jmp .pdd_str_emit
+.pdd_esc_r:
+    cmp r12, 'r'
+    jne .pdd_esc_t
+    mov r11, 13
+    jmp .pdd_str_emit
+.pdd_esc_t:
+    cmp r12, 't'
+    jne .pdd_esc_0
+    mov r11, 9
+    jmp .pdd_str_emit
+.pdd_esc_0:
+    cmp r12, '0'
+    jne .pdd_esc_other
+    mov r11, 0
+    jmp .pdd_str_emit
+.pdd_esc_other:
+    mov r11, r12
+.pdd_str_emit:
+    mov r1, dword [current_sec]
+    mov r2, r11
+    call emit_byte_to_sec
+    jmp .pdd_str_loop
+
+.pdd_str_unterm:
+    lea r1, err_unterm_str
+    call fatal_err
+.pdd_str_end:
+    inc r8
+    jmp .pdd_loop
+
+.pdd_num_or_lbl:
+    lea r11, [bp - 144]
+    mov r12, 0
+.pdd_tok_loop:
+    movzx r0, byte [r8]
+    cmp r0, 0
+    je .pdd_tok_end
+    cmp r0, ','
+    je .pdd_tok_end
+    cmp r12, 127
+    jge .pdd_tok_next
+    mov byte [r11 + r12*1], r0
+    inc r12
+.pdd_tok_next:
+    inc r8
+    jmp .pdd_tok_loop
+
+.pdd_tok_end:
+    mov byte [r11 + r12*1], 0
+    mov r1, r11
+    call trim_str
+    mov r11, r0
+
+    mov r1, r11
+    lea r2, [bp - 160]
+    call parse_number
+    cmp r0, 1
+    jne .pdd_try_lbl
+
+    mov r11, qword [bp - 160]
+    mov r12, 0
+.pdd_emit_num:
+    cmp r12, r9
+    jge .pdd_loop
+    mov r1, dword [current_sec]
+    mov r2, r11
+    call emit_byte_to_sec
+    shr r11, 8
+    inc r12
+    jmp .pdd_emit_num
+
+.pdd_try_lbl:
+    cmp r9, 8
+    je .pdd_lbl_ok
+    lea r1, err_bad_dval
+    call fatal_err
+.pdd_lbl_ok:
+    mov r1, dword [current_sec]
+    call get_sec_offset
+    mov r2, r0
+    mov r1, dword [current_sec]
+    mov r3, r11
+    mov r4, 1
+    call add_reloc
+
+    mov r12, 0
+.pdd_emit_zeros:
+    cmp r12, 8
+    jge .pdd_loop
+    mov r1, dword [current_sec]
+    mov r2, 0
+    call emit_byte_to_sec
+    inc r12
+    jmp .pdd_emit_zeros
+
+.pdd_done:
+    add sp, 176
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+parse_source:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    sub sp, 432
+
+    call strdup_custom
+    mov r7, r0
+    mov r8, r7
+
+    mov dword [current_sec], 1
+    mov dword [current_line], 0
+
+.ps_line_loop:
+    cmp r8, 0
+    je .ps_finish
+    movzx r0, byte [r8]
+    cmp r0, 0
+    je .ps_finish
+
+    mov r0, dword [current_line]
+    inc r0
+    mov dword [current_line], r0
+
+    mov r1, r8
+    mov r2, 10
+    call strchr
+    mov r9, r0
+    cmp r9, 0
+    je .ps_strip_comments
+    mov byte [r9], 0
+
+.ps_strip_comments:
+    mov r10, r8
+    mov r11, 0
+.ps_cmt_loop:
+    movzx r0, byte [r10]
+    cmp r0, 0
+    je .ps_cmt_done
+    cmp r0, '"'
+    jne .ps_cmt_chk
+    xor r11, 1
+.ps_cmt_chk:
+    cmp r11, 0
+    jne .ps_cmt_next
+    cmp r0, 59 ; ';'
+    je .ps_cmt_cut
+    cmp r0, 35 ; '#'
+    je .ps_cmt_cut
+.ps_cmt_next:
+    inc r10
+    jmp .ps_cmt_loop
+.ps_cmt_cut:
+    mov byte [r10], 0
+
+.ps_cmt_done:
+    mov r1, r8
+    call trim_str
+    mov r10, r0
+    movzx r0, byte [r10]
+    cmp r0, 0
+    je .ps_next_line
+
+    mov r1, r10
+    mov r2, ':'
+    call strchr
+    mov r11, r0
+    cmp r11, 0
+    je .ps_parse_stmt
+
+    mov r12, r10
+.ps_lbl_chk_loop:
+    cmp r12, r11
+    jge .ps_is_label
+    movzx r0, byte [r12]
+    cmp r0, 32
+    je .ps_parse_stmt
+    cmp r0, 9
+    je .ps_parse_stmt
+    cmp r0, '"'
+    je .ps_parse_stmt
+    cmp r0, '['
+    je .ps_parse_stmt
+    inc r12
+    jmp .ps_lbl_chk_loop
+.ps_is_label:
+    mov byte [r11], 0
+    mov r1, r10
+    call trim_str
+    mov r12, r0
+    movzx r0, byte [r12]
+    cmp r0, 0
+    jne .ps_lbl_not_empty
+    lea r1, err_empty_lbl
+    call fatal_err
+.ps_lbl_not_empty:
+    mov r1, dword [current_sec]
+    call get_sec_offset
+    mov r3, r0
+    mov r1, r12
+    mov r2, dword [current_sec]
+    call define_label
+    lea r1, [r11 + 1]
+    call trim_str
+    mov r10, r0
+    movzx r0, byte [r10]
+    cmp r0, 0
+    je .ps_next_line
+.ps_parse_stmt:
+    lea r11, [bp - 112]
+    mov r12, 0
+.ps_word_loop:
+    movzx r0, byte [r10]
+    cmp r0, 0
+    je .ps_word_end
+    cmp r0, 32
+    je .ps_word_end
+    cmp r0, 9
+    je .ps_word_end
+    cmp r0, 13
+    je .ps_word_end
+    cmp r0, 'A'
+    jl .ps_word_store
+    cmp r0, 'Z'
+    jg .ps_word_store
+    add r0, 32
+.ps_word_store:
+    cmp r12, 63
+    jge .ps_word_next
+    mov byte [r11 + r12*1], r0
+    inc r12
+.ps_word_next:
+    inc r10
+    jmp .ps_word_loop
+.ps_word_end:
+    mov byte [r11 + r12*1], 0
+    mov r1, r10
+    call trim_str
+    mov r10, r0
+    mov r1, r11
+    lea r2, dir_code
+    call strcmp
+    cmp r0, 0
+    je .ps_set_code
+    mov r1, r11
+    lea r2, dir_text
+    call strcmp
+    cmp r0, 0
+    jne .ps_chk_data
+.ps_set_code:
+    mov dword [current_sec], 1
+    jmp .ps_next_line
+.ps_chk_data:
+    mov r1, r11
+    lea r2, dir_data
+    call strcmp
+    cmp r0, 0
+    jne .ps_chk_rodata
+    mov dword [current_sec], 2
+    jmp .ps_next_line
+.ps_chk_rodata:
+    mov r1, r11
+    lea r2, dir_rodata
+    call strcmp
+    cmp r0, 0
+    jne .ps_chk_bss
+    mov dword [current_sec], 3
+    jmp .ps_next_line
+.ps_chk_bss:
+    mov r1, r11
+    lea r2, dir_bss
+    call strcmp
+    cmp r0, 0
+    jne .ps_chk_ext
+    mov dword [current_sec], 4
+    jmp .ps_next_line
+.ps_chk_ext:
+    mov r1, r11
+    lea r2, dir_extern
+    call strcmp
+    cmp r0, 0
+    je .ps_do_glob
+    mov r1, r11
+    lea r2, dir_global
+    call strcmp
+    cmp r0, 0
+    je .ps_do_glob
+    mov r1, r11
+    lea r2, dir_export
+    call strcmp
+    cmp r0, 0
+    jne .ps_chk_data_dir
+.ps_do_glob:
+    mov r1, r10
+    call get_or_add_symbol
+    imul r0, 144
+    add r0, qword [sym_table_ptr]
+    mov dword [r0 + 136], 1
+    jmp .ps_next_line
+.ps_chk_data_dir:
+    mov r1, r11
+    lea r2, dir_db
+    call strcmp
+    cmp r0, 0
+    je .ps_do_data_dir
+    mov r1, r11
+    lea r2, dir_dw
+    call strcmp
+    cmp r0, 0
+    je .ps_do_data_dir
+    mov r1, r11
+    lea r2, dir_dd
+    call strcmp
+    cmp r0, 0
+    je .ps_do_data_dir
+    mov r1, r11
+    lea r2, dir_dq
+    call strcmp
+    cmp r0, 0
+    je .ps_do_data_dir
+    mov r1, r11
+    lea r2, dir_resb
+    call strcmp
+    cmp r0, 0
+    je .ps_do_data_dir
+    mov r1, r11
+    lea r2, dir_resw
+    call strcmp
+    cmp r0, 0
+    je .ps_do_data_dir
+    mov r1, r11
+    lea r2, dir_resd
+    call strcmp
+    cmp r0, 0
+    je .ps_do_data_dir
+    mov r1, r11
+    lea r2, dir_resq
+    call strcmp
+    cmp r0, 0
+    jne .ps_instruction
+.ps_do_data_dir:
+    mov r1, r11
+    mov r2, r10
+    call parse_data_directive
+    jmp .ps_next_line
+.ps_instruction:
+    mov r0, dword [current_sec]
+    cmp r0, 1
+    je .ps_inst_sec_ok
+    lea r1, err_inst_sec
+    call fatal_err
+.ps_inst_sec_ok:
+    lea r1, [bp - 280]
+    mov r2, 0
+    mov r3, 168
+    call memset
+    lea r1, [bp - 448]
+    mov r2, 0
+    mov r3, 168
+    call memset
+    movzx r0, byte [r10]
+    cmp r0, 0
+    je .ps_call_asm
+    mov r1, r10
+    mov r2, ','
+    call strchr
+    mov r12, r0
+    cmp r12, 0
+    je .ps_single_op
+    mov byte [r12], 0
+    mov r1, r10
+    lea r2, [bp - 280]
+    call parse_operand
+    lea r1, [r12 + 1]
+    lea r2, [bp - 448]
+    call parse_operand
+    jmp .ps_call_asm
+.ps_single_op:
+    mov r1, r10
+    lea r2, [bp - 280]
+    call parse_operand
+.ps_call_asm:
+    lea r1, [bp - 112]
+    lea r2, [bp - 280]
+    lea r3, [bp - 448]
+    call assemble_instruction
+.ps_next_line:
+    cmp r9, 0
+    je .ps_finish
+    lea r8, [r9 + 1]
+    jmp .ps_line_loop
+.ps_finish:
+    mov r1, r7
+    call free
+    add sp, 432
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+write_coff_obj:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    sub sp, 224
+
+    mov qword [bp - 64], r1
+
+    lea r1, sym_main
+    call find_symbol
+    cmp r0, -1
+    je .wc_chk_syms
+    imul r0, 144
+    add r0, qword [sym_table_ptr]
+    mov r1, dword [r0 + 140]
+    cmp r1, 0
+    je .wc_chk_syms
+    mov dword [r0 + 136], 1
+
+.wc_chk_syms:
+    mov r7, 0
+    mov r8, dword [sym_count]
+.wc_chk_loop:
+    cmp r7, r8
+    jge .wc_open_file
+    mov r0, r7
+    imul r0, 144
+    add r0, qword [sym_table_ptr]
+    mov r1, dword [r0 + 140]
+    cmp r1, 0
+    jne .wc_chk_next
+    mov r1, dword [r0 + 136]
+    cmp r1, 0
+    jne .wc_chk_next
+    mov dword [current_line], 0
+    lea r1, err_undef_sym
+    call fatal_err
+.wc_chk_next:
+    inc r7
+    jmp .wc_chk_loop
+
+.wc_open_file:
+    mov r1, qword [bp - 64]
+    lea r2, mode_wb
+    call fopen
+    cmp r0, 0
+    jne .wc_file_ok
+    lea r1, err_open_out
+    call fatal_err
+.wc_file_ok:
+    mov qword [bp - 72], r0
+
+    lea r1, [bp - 96]
+    mov r2, 0
+    mov r3, 20
+    call memset
+    lea r1, [bp - 116]
+    mov r2, 0
+    mov r3, 20
+    call memset
+
+    mov r7, 0
+    mov r0, dword [sec_code_size]
+    cmp r0, 0
+    je .wc_m2
+    inc r7
+    mov dword [bp - 92], r7
+.wc_m2:
+    mov r0, dword [sec_data_size]
+    cmp r0, 0
+    je .wc_m3
+    inc r7
+    mov dword [bp - 88], r7
+.wc_m3:
+    mov r0, dword [sec_rodata_size]
+    cmp r0, 0
+    je .wc_m4
+    inc r7
+    mov dword [bp - 84], r7
+.wc_m4:
+    mov r0, dword [bss_size]
+    cmp r0, 0
+    je .wc_m_done
+    inc r7
+    mov dword [bp - 80], r7
+.wc_m_done:
+    mov dword [bp - 120], r7
+
+    mov r8, 0
+    mov r9, dword [reloc_count]
+.wc_rc_loop:
+    cmp r8, r9
+    jge .wc_rc_done
+    mov r0, r8
+    imul r0, 144
+    add r0, qword [reloc_table_ptr]
+    mov r1, dword [r0 + 128]
+    lea r2, [bp - 116]
+    mov r0, dword [r2 + r1*4]
+    inc r0
+    mov dword [r2 + r1*4], r0
+    inc r8
+    jmp .wc_rc_loop
+.wc_rc_done:
+
+    mov r8, r7
+    imul r8, 40
+    add r8, 20
+
+    mov dword [bp - 124], 0
+    mov r0, dword [sec_code_size]
+    cmp r0, 0
+    je .wc_off_data
+    mov dword [bp - 124], r8
+    add r8, r0
+.wc_off_data:
+    mov dword [bp - 128], 0
+    mov r0, dword [sec_data_size]
+    cmp r0, 0
+    je .wc_off_rodata
+    mov dword [bp - 128], r8
+    add r8, r0
+.wc_off_rodata:
+    mov dword [bp - 132], 0
+    mov r0, dword [sec_rodata_size]
+    cmp r0, 0
+    je .wc_off_rc1
+    mov dword [bp - 132], r8
+    add r8, r0
+.wc_off_rc1:
+    mov dword [bp - 136], 0
+    mov r0, dword [bp - 112]
+    cmp r0, 0
+    je .wc_off_rc2
+    mov dword [bp - 136], r8
+    imul r0, 10
+    add r8, r0
+.wc_off_rc2:
+    mov dword [bp - 140], 0
+    mov r0, dword [bp - 108]
+    cmp r0, 0
+    je .wc_off_rc3
+    mov dword [bp - 140], r8
+    imul r0, 10
+    add r8, r0
+.wc_off_rc3:
+    mov dword [bp - 144], 0
+    mov r0, dword [bp - 104]
+    cmp r0, 0
+    je .wc_off_sym
+    mov dword [bp - 144], r8
+    imul r0, 10
+    add r8, r0
+.wc_off_sym:
+    mov dword [bp - 148], r8
+
+    lea r1, [bp - 208]
+    mov r2, 0
+    mov r3, 20
+    call memset
+    lea r9, [bp - 208]
+    mov word [r9 + 0], 0x8664
+    mov r0, dword [bp - 120]
+    mov word [r9 + 2], r0
+    mov r0, dword [bp - 148]
+    mov dword [r9 + 8], r0
+    mov r0, dword [sym_count]
+    mov dword [r9 + 12], r0
+    mov r1, r9
+    mov r2, 1
+    mov r3, 20
+    mov r4, qword [bp - 72]
+    call fwrite
+
+    mov r0, dword [sec_code_size]
+    cmp r0, 0
+    je .wc_sh_data
+    lea r1, [bp - 208]
+    mov r2, 0
+    mov r3, 40
+    call memset
+    lea r9, [bp - 208]
+    mov r1, r9
+    lea r2, sec_name_text
+    mov r3, 8
+    call memcpy
+    mov r0, dword [sec_code_size]
+    mov dword [r9 + 16], r0
+    mov r0, dword [bp - 124]
+    mov dword [r9 + 20], r0
+    mov r0, dword [bp - 136]
+    mov dword [r9 + 24], r0
+    mov r0, dword [bp - 112]
+    mov word [r9 + 32], r0
+    mov dword [r9 + 36], 0x60500020
+    mov r1, r9
+    mov r2, 1
+    mov r3, 40
+    mov r4, qword [bp - 72]
+    call fwrite
+.wc_sh_data:
+    mov r0, dword [sec_data_size]
+    cmp r0, 0
+    je .wc_sh_rodata
+    lea r1, [bp - 208]
+    mov r2, 0
+    mov r3, 40
+    call memset
+    lea r9, [bp - 208]
+    mov r1, r9
+    lea r2, sec_name_data
+    mov r3, 8
+    call memcpy
+    mov r0, dword [sec_data_size]
+    mov dword [r9 + 16], r0
+    mov r0, dword [bp - 128]
+    mov dword [r9 + 20], r0
+    mov r0, dword [bp - 140]
+    mov dword [r9 + 24], r0
+    mov r0, dword [bp - 108]
+    mov word [r9 + 32], r0
+    mov dword [r9 + 36], 0xC0300040
+    mov r1, r9
+    mov r2, 1
+    mov r3, 40
+    mov r4, qword [bp - 72]
+    call fwrite
+.wc_sh_rodata:
+    mov r0, dword [sec_rodata_size]
+    cmp r0, 0
+    je .wc_sh_bss
+    lea r1, [bp - 208]
+    mov r2, 0
+    mov r3, 40
+    call memset
+    lea r9, [bp - 208]
+    mov r1, r9
+    lea r2, sec_name_rdata
+    mov r3, 8
+    call memcpy
+    mov r0, dword [sec_rodata_size]
+    mov dword [r9 + 16], r0
+    mov r0, dword [bp - 132]
+    mov dword [r9 + 20], r0
+    mov r0, dword [bp - 144]
+    mov dword [r9 + 24], r0
+    mov r0, dword [bp - 104]
+    mov word [r9 + 32], r0
+    mov dword [r9 + 36], 0x40400040
+    mov r1, r9
+    mov r2, 1
+    mov r3, 40
+    mov r4, qword [bp - 72]
+    call fwrite
+.wc_sh_bss:
+    mov r0, dword [bss_size]
+    cmp r0, 0
+    je .wc_write_raw
+    lea r1, [bp - 208]
+    mov r2, 0
+    mov r3, 40
+    call memset
+    lea r9, [bp - 208]
+    mov r1, r9
+    lea r2, sec_name_bss
+    mov r3, 8
+    call memcpy
+    mov r0, dword [bss_size]
+    mov dword [r9 + 16], r0
+    mov dword [r9 + 36], 0xC0300080
+    mov r1, r9
+    mov r2, 1
+    mov r3, 40
+    mov r4, qword [bp - 72]
+    call fwrite
+
+.wc_write_raw:
+    mov r3, dword [sec_code_size]
+    cmp r3, 0
+    je .wc_raw_data
+    mov r1, qword [sec_code_ptr]
+    mov r2, 1
+    mov r4, qword [bp - 72]
+    call fwrite
+.wc_raw_data:
+    mov r3, dword [sec_data_size]
+    cmp r3, 0
+    je .wc_raw_rodata
+    mov r1, qword [sec_data_ptr]
+    mov r2, 1
+    mov r4, qword [bp - 72]
+    call fwrite
+.wc_raw_rodata:
+    mov r3, dword [sec_rodata_size]
+    cmp r3, 0
+    je .wc_write_relocs
+    mov r1, qword [sec_rodata_ptr]
+    mov r2, 1
+    mov r4, qword [bp - 72]
+    call fwrite
+
+.wc_write_relocs:
+    mov r7, 1
+.wc_rel_sec_loop:
+    cmp r7, 4
+    jge .wc_write_syms
+    mov r8, 0
+    mov r9, dword [reloc_count]
+.wc_rel_loop:
+    cmp r8, r9
+    jge .wc_rel_sec_next
+    mov r10, r8
+    imul r10, 144
+    add r10, qword [reloc_table_ptr]
+    mov r0, dword [r10 + 128]
+    cmp r0, r7
+    jne .wc_rel_next
+    mov r1, r10
+    call find_symbol
+    mov r11, r0
+    lea r12, [bp - 208]
+    mov r0, dword [r10 + 132]
+    mov dword [r12 + 0], r0
+    mov dword [r12 + 4], r11
+    mov r0, dword [r10 + 136]
+    mov word [r12 + 8], r0
+    mov r1, r12
+    mov r2, 1
+    mov r3, 10
+    mov r4, qword [bp - 72]
+    call fwrite
+.wc_rel_next:
+    inc r8
+    jmp .wc_rel_loop
+.wc_rel_sec_next:
+    inc r7
+    jmp .wc_rel_sec_loop
+
+.wc_write_syms:
+    mov r1, 524288
+    call malloc
+    mov qword [bp - 216], r0
+    mov dword [bp - 220], 4
+
+    mov r7, 0
+    mov r8, dword [sym_count]
+.wc_sym_loop:
+    cmp r7, r8
+    jge .wc_sym_done
+    mov r9, r7
+    imul r9, 144
+    add r9, qword [sym_table_ptr]
+
+    lea r1, [bp - 208]
+    mov r2, 0
+    mov r3, 18
+    call memset
+
+    mov r1, r9
+    call strlen
+    mov r10, r0
+
+    cmp r10, 8
+    jg .wc_sym_long
+    lea r1, [bp - 208]
+    mov r2, r9
+    mov r3, r10
+    call memcpy
+    jmp .wc_sym_fields
+.wc_sym_long:
+    lea r11, [bp - 208]
+    mov dword [r11 + 0], 0
+    mov r12, dword [bp - 220]
+    mov dword [r11 + 4], r12
+    mov r1, qword [bp - 216]
+    add r1, r12
+    mov r2, r9
+    mov r3, r10
+    inc r3
+    call memcpy
+    mov r0, dword [bp - 220]
+    add r0, r10
+    inc r0
+    mov dword [bp - 220], r0
+.wc_sym_fields:
+    lea r11, [bp - 208]
+    mov r0, dword [r9 + 132]
+    mov dword [r11 + 8], r0
+    mov r0, dword [r9 + 140]
+    cmp r0, 0
+    je .wc_sym_ext_sec
+    mov r1, dword [r9 + 128]
+    lea r2, [bp - 96]
+    mov r0, dword [r2 + r1*4]
+    mov word [r11 + 12], r0
+    jmp .wc_sym_type
+.wc_sym_ext_sec:
+    mov word [r11 + 12], 0
+.wc_sym_type:
+    mov r0, dword [r9 + 128]
+    cmp r0, 1
+    jne .wc_sym_t0
+    mov word [r11 + 14], 0x20
+    jmp .wc_sym_sc
+.wc_sym_t0:
+    mov word [r11 + 14], 0x00
+.wc_sym_sc:
+    mov r0, dword [r9 + 136]
+    cmp r0, 0
+    jne .wc_sym_sc_ext
+    mov r0, dword [r9 + 140]
+    cmp r0, 0
+    je .wc_sym_sc_ext
+    mov byte [r11 + 16], 3
+    jmp .wc_sym_write
+.wc_sym_sc_ext:
+    mov byte [r11 + 16], 2
+.wc_sym_write:
+    lea r1, [bp - 208]
+    mov r2, 1
+    mov r3, 18
+    mov r4, qword [bp - 72]
+    call fwrite
+    inc r7
+    jmp .wc_sym_loop
+.wc_sym_done:
+    mov r1, qword [bp - 216]
+    mov r0, dword [bp - 220]
+    mov dword [r1], r0
+    mov r2, 1
+    mov r3, r0
+    mov r4, qword [bp - 72]
+    call fwrite
+    mov r1, qword [bp - 216]
+    call free
+    mov r1, qword [bp - 72]
+    call fclose
+
+    add sp, 224
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+main:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    sub sp, 320
+
+    mov r7, r1
+    mov r8, r2
+
+    cmp r7, 2
+    jge .m_args_ok
+    lea r1, usage_msg
+    call printf
+    mov r0, 1
+    jmp .m_exit
+.m_args_ok:
+    mov r9, qword [r8 + 8]
+
+    lea r1, [bp - 280]
+    mov r2, 0
+    mov r3, 260
+    call memset
+
+    mov r10, 2
+.m_arg_loop:
+    cmp r10, r7
+    jge .m_arg_done
+    mov r1, qword [r8 + r10*8]
+    lea r2, opt_o
+    call strcmp
+    cmp r0, 0
+    jne .m_arg_next
+    inc r10
+    cmp r10, r7
+    jge .m_arg_done
+    lea r1, [bp - 280]
+    mov r2, qword [r8 + r10*8]
+    call strcpy
+.m_arg_next:
+    inc r10
+    jmp .m_arg_loop
+.m_arg_done:
+    lea r10, [bp - 280]
+    movzx r0, byte [r10]
+    cmp r0, 0
+    jne .m_open_in
+    mov r1, r10
+    mov r2, r9
+    call strcpy
+    mov r1, r10
+    mov r2, '.'
+    call strrchr
+    cmp r0, 0
+    je .m_cat_ext
+    mov byte [r0], 0
+.m_cat_ext:
+    mov r1, r10
+    lea r2, ext_obj
+    call strcat
+
+.m_open_in:
+    mov r1, r9
+    lea r2, mode_rb
+    call fopen
+    cmp r0, 0
+    jne .m_in_ok
+    lea r1, err_open_in
+    call fatal_err
+.m_in_ok:
+    mov qword [bp - 288], r0
+    mov r1, qword [bp - 288]
+    mov r2, 0
+    mov r3, 2
+    call fseek
+    mov r1, qword [bp - 288]
+    call ftell
+    mov qword [bp - 296], r0
+    mov r1, qword [bp - 288]
+    mov r2, 0
+    mov r3, 0
+    call fseek
+    mov r1, qword [bp - 296]
+    inc r1
+    call malloc
+    mov qword [bp - 304], r0
+    mov r1, qword [bp - 304]
+    mov r2, 1
+    mov r3, qword [bp - 296]
+    mov r4, qword [bp - 288]
+    call fread
+    mov r0, qword [bp - 304]
+    mov r1, qword [bp - 296]
+    mov byte [r0 + r1*1], 0
+    mov r1, qword [bp - 288]
+    call fclose
+
+    call init_state
+
+    mov dword [current_pass], 1
+    mov r1, qword [bp - 304]
+    call parse_source
+
+    mov dword [sec_code_size], 0
+    mov dword [sec_data_size], 0
+    mov dword [sec_rodata_size], 0
+    mov dword [bss_size], 0
+
+    mov dword [current_pass], 2
+    mov r1, qword [bp - 304]
+    call parse_source
+
+    lea r1, [bp - 280]
+    call write_coff_obj
+
+    mov r1, qword [bp - 304]
+    call free
+
+    lea r1, done_fmt
+    mov r2, r9
+    lea r3, [bp - 280]
+    mov r4, dword [sec_code_size]
+    mov r0, dword [sec_data_size]
+    mov qword [sp + 32], r0
+    mov r0, dword [sec_rodata_size]
+    mov qword [sp + 40], r0
+    mov r0, dword [bss_size]
+    mov qword [sp + 48], r0
+    call printf
+    mov r0, 0
+.m_exit:
+    add sp, 320
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret

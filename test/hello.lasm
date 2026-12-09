@@ -1,0 +1,21 @@
+extern printf
+
+.data
+    msg: db "Hello from L-ASM! Result = %d", 10, 0
+
+.code
+main:
+    push bp
+    mov bp, sp
+    mov r10, 32
+    sub sp, r10
+
+    lea r1, msg
+    mov r2, 45
+    call printf
+
+    mov r10, 32
+    add sp, r10
+    mov r0, 0
+    pop bp
+    ret

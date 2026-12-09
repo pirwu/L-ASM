@@ -1,0 +1,625 @@
+extern malloc
+extern memset
+extern memcpy
+extern strlen
+extern strcmp
+extern strncmp
+extern strtol
+extern _strtoi64
+extern printf
+extern exit
+
+global sec_code_ptr
+global sec_code_size
+global sec_data_ptr
+global sec_data_size
+global sec_rodata_ptr
+global sec_rodata_size
+global bss_size
+
+global sym_table_ptr
+global sym_count
+global reloc_table_ptr
+global reloc_count
+
+global current_pass
+global current_sec
+global current_line
+
+global fatal_err
+global init_state
+global find_symbol
+global get_or_add_symbol
+global define_label
+global get_sec_offset
+global emit_byte_to_sec
+global emit8
+global emit16
+global emit32
+global emit64
+global add_reloc
+global trim_str
+global parse_gpr
+global parse_freg
+global parse_number
+
+.rodata
+    fmt_fatal:      db "L-ASM Error [line %d]: %s", 10, 0
+    err_many_syms:  db "Too many symbols", 0
+    err_dup_lbl:    db "Duplicate label", 0
+    err_no_sec:     db "No active section", 0
+    err_sec_ovf:    db "Section buffer overflow", 0
+    err_many_rels:  db "Too many relocations", 0
+
+    reg_names:
+        db "r0", 0, 0
+        db "r1", 0, 0
+        db "r2", 0, 0
+        db "r7", 0, 0
+        db "sp", 0, 0
+        db "bp", 0, 0
+        db "r8", 0, 0
+        db "r9", 0, 0
+        db "r3", 0, 0
+        db "r4", 0, 0
+        db "r5", 0, 0
+        db "r6", 0, 0
+        db "r10", 0
+        db "r11", 0
+        db "r12", 0
+        db "r13", 0
+
+.bss
+    sec_code_ptr:       resq 1
+    sec_code_size:      resd 1
+    sec_data_ptr:       resq 1
+    sec_data_size:      resd 1
+    sec_rodata_ptr:     resq 1
+    sec_rodata_size:    resd 1
+    bss_size:           resd 1
+
+    sym_table_ptr:      resq 1
+    sym_count:          resd 1
+    reloc_table_ptr:    resq 1
+    reloc_count:        resd 1
+
+    current_pass:       resd 1
+    current_sec:        resd 1
+    current_line:       resd 1
+
+.code
+fatal_err:
+    push bp
+    mov bp, sp
+    sub sp, 32
+    mov r3, r1
+    mov r2, dword [current_line]
+    lea r1, fmt_fatal
+    call printf
+    mov r1, 1
+    call exit
+
+init_state:
+    push bp
+    mov bp, sp
+    sub sp, 32
+
+    mov r1, 1048576
+    call malloc
+    mov qword [sec_code_ptr], r0
+
+    mov r1, 1048576
+    call malloc
+    mov qword [sec_data_ptr], r0
+
+    mov r1, 1048576
+    call malloc
+    mov qword [sec_rodata_ptr], r0
+
+    mov r1, 1179648
+    call malloc
+    mov qword [sym_table_ptr], r0
+
+    mov r1, 2359296
+    call malloc
+    mov qword [reloc_table_ptr], r0
+
+    mov dword [sec_code_size], 0
+    mov dword [sec_data_size], 0
+    mov dword [sec_rodata_size], 0
+    mov dword [bss_size], 0
+    mov dword [sym_count], 0
+    mov dword [reloc_count], 0
+    mov dword [current_pass], 1
+    mov dword [current_sec], 1
+    mov dword [current_line], 0
+
+    add sp, 32
+    pop bp
+    ret
+
+find_symbol:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    sub sp, 40
+
+    mov r7, r1
+    mov r8, 0
+    mov r9, dword [sym_count]
+
+.fs_loop:
+    cmp r8, r9
+    jge .fs_not_found
+
+    mov r0, r8
+    imul r0, 144
+    add r0, qword [sym_table_ptr]
+    mov r1, r0
+    mov r2, r7
+    call strcmp
+    cmp r0, 0
+    je .fs_found
+
+    inc r8
+    jmp .fs_loop
+
+.fs_found:
+    mov r0, r8
+    jmp .fs_done
+.fs_not_found:
+    mov r0, -1
+.fs_done:
+    add sp, 40
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+get_or_add_symbol:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    sub sp, 32
+
+    mov r7, r1
+    call find_symbol
+    cmp r0, -1
+    jne .goas_done
+
+    mov r8, dword [sym_count]
+    cmp r8, 8192
+    jl .goas_ok_cap
+    lea r1, err_many_syms
+    call fatal_err
+.goas_ok_cap:
+    mov r0, r8
+    imul r0, 144
+    add r0, qword [sym_table_ptr]
+    mov r1, r0
+    mov r2, 0
+    mov r3, 144
+    call memset
+
+    mov r0, r8
+    imul r0, 144
+    add r0, qword [sym_table_ptr]
+    mov r1, r0
+    mov r2, r7
+    mov r3, 127
+    call memcpy
+
+    mov r0, r8
+    inc r0
+    mov dword [sym_count], r0
+    mov r0, r8
+
+.goas_done:
+    add sp, 32
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+define_label:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    sub sp, 40
+
+    mov r7, r2
+    mov r8, r3
+    call get_or_add_symbol
+    mov r9, r0
+
+    imul r9, 144
+    add r9, qword [sym_table_ptr]
+
+    mov r0, dword [current_pass]
+    cmp r0, 1
+    jne .dl_set_fields
+    mov r0, dword [r9 + 140]
+    cmp r0, 0
+    je .dl_set_fields
+    lea r1, err_dup_lbl
+    call fatal_err
+
+.dl_set_fields:
+    mov dword [r9 + 128], r7
+    mov dword [r9 + 132], r8
+    mov dword [r9 + 140], 1
+
+    add sp, 40
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+get_sec_offset:
+    cmp r1, 1
+    jne .gso_c2
+    mov r0, dword [sec_code_size]
+    ret
+.gso_c2:
+    cmp r1, 2
+    jne .gso_c3
+    mov r0, dword [sec_data_size]
+    ret
+.gso_c3:
+    cmp r1, 3
+    jne .gso_c4
+    mov r0, dword [sec_rodata_size]
+    ret
+.gso_c4:
+    cmp r1, 4
+    jne .gso_err
+    mov r0, dword [bss_size]
+    ret
+.gso_err:
+    push bp
+    mov bp, sp
+    sub sp, 32
+    lea r1, err_no_sec
+    call fatal_err
+
+emit_byte_to_sec:
+    cmp r1, 4
+    jne .eb_not_bss
+    mov r0, dword [bss_size]
+    inc r0
+    mov dword [bss_size], r0
+    ret
+
+.eb_not_bss:
+    cmp r1, 1
+    jne .eb_try_data
+    lea r3, sec_code_size
+    mov r4, qword [sec_code_ptr]
+    jmp .eb_do_emit
+.eb_try_data:
+    cmp r1, 2
+    jne .eb_try_rodata
+    lea r3, sec_data_size
+    mov r4, qword [sec_data_ptr]
+    jmp .eb_do_emit
+.eb_try_rodata:
+    lea r3, sec_rodata_size
+    mov r4, qword [sec_rodata_ptr]
+
+.eb_do_emit:
+    mov r0, dword [r3]
+    cmp r0, 1048576
+    jl .eb_ok_size
+    push bp
+    mov bp, sp
+    sub sp, 32
+    lea r1, err_sec_ovf
+    call fatal_err
+.eb_ok_size:
+    mov r1, dword [current_pass]
+    cmp r1, 2
+    jne .eb_inc_only
+    mov byte [r4 + r0], r2
+.eb_inc_only:
+    inc r0
+    mov dword [r3], r0
+    ret
+
+emit8:
+    mov r2, r1
+    mov r1, 1
+    jmp emit_byte_to_sec
+
+emit16:
+    push r7
+    mov r7, r1
+    mov r2, r7
+    mov r1, 1
+    call emit_byte_to_sec
+    mov r2, r7
+    shr r2, 8
+    mov r1, 1
+    call emit_byte_to_sec
+    pop r7
+    ret
+
+emit32:
+    push r7
+    mov r7, r1
+    call emit16
+    mov r1, r7
+    shr r1, 16
+    call emit16
+    pop r7
+    ret
+
+emit64:
+    push r7
+    mov r7, r1
+    call emit32
+    mov r1, r7
+    shr r1, 32
+    call emit32
+    pop r7
+    ret
+
+add_reloc:
+    mov r0, dword [current_pass]
+    cmp r0, 2
+    je .ar_active
+    ret
+.ar_active:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    push r10
+    sub sp, 32
+
+    mov r7, r1
+    mov r8, r2
+    mov r9, r3
+    mov r10, r4
+
+    mov r0, dword [reloc_count]
+    cmp r0, 16384
+    jl .ar_ok_rel
+    lea r1, err_many_rels
+    call fatal_err
+.ar_ok_rel:
+    mov r1, r9
+    call get_or_add_symbol
+
+    mov r0, dword [reloc_count]
+    imul r0, 144
+    add r0, qword [reloc_table_ptr]
+    push r0
+
+    mov r1, r0
+    mov r2, 0
+    mov r3, 144
+    call memset
+
+    pop r0
+    push r0
+    mov r1, r0
+    mov r2, r9
+    mov r3, 127
+    call memcpy
+
+    pop r0
+    mov dword [r0 + 128], r7
+    mov dword [r0 + 132], r8
+    mov dword [r0 + 136], r10
+
+    mov r0, dword [reloc_count]
+    inc r0
+    mov dword [reloc_count], r0
+
+    add sp, 32
+    pop r10
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+trim_str:
+    push bp
+    mov bp, sp
+    push r7
+    sub sp, 40
+    mov r7, r1
+.ts_lead_loop:
+    movzx r0, byte [r7]
+    cmp r0, 0
+    je .ts_ret_ptr
+    cmp r0, 32
+    je .ts_lead_next
+    cmp r0, 9
+    je .ts_lead_next
+    cmp r0, 13
+    je .ts_lead_next
+    cmp r0, 10
+    je .ts_lead_next
+    jmp .ts_lead_done
+.ts_lead_next:
+    inc r7
+    jmp .ts_lead_loop
+.ts_lead_done:
+    mov r1, r7
+    call strlen
+    cmp r0, 0
+    je .ts_ret_ptr
+    lea r1, [r7 + r0 - 1]
+.ts_trail_loop:
+    cmp r1, r7
+    jle .ts_ret_ptr
+    movzx r0, byte [r1]
+    cmp r0, 32
+    je .ts_trail_zero
+    cmp r0, 9
+    je .ts_trail_zero
+    cmp r0, 13
+    je .ts_trail_zero
+    cmp r0, 10
+    je .ts_trail_zero
+    jmp .ts_ret_ptr
+.ts_trail_zero:
+    mov byte [r1], 0
+    dec r1
+    jmp .ts_trail_loop
+.ts_ret_ptr:
+    mov r0, r7
+    add sp, 40
+    pop r7
+    pop bp
+    ret
+
+parse_gpr:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    sub sp, 32
+    mov r7, r1
+    mov r8, 0
+.pg_loop:
+    cmp r8, 16
+    jge .pg_not_found
+    lea r2, reg_names
+    lea r2, [r2 + r8*4]
+    mov r1, r7
+    call strcmp
+    cmp r0, 0
+    je .pg_found
+    inc r8
+    jmp .pg_loop
+.pg_found:
+    mov r0, r8
+    jmp .pg_done
+.pg_not_found:
+    mov r0, -1
+.pg_done:
+    add sp, 32
+    pop r8
+    pop r7
+    pop bp
+    ret
+
+parse_freg:
+    push bp
+    mov bp, sp
+    push r7
+    sub sp, 40
+    mov r7, r1
+    movzx r0, byte [r7]
+    cmp r0, 'f'
+    jne .pf_no
+    movzx r0, byte [r7 + 1]
+    cmp r0, '0'
+    jl .pf_no
+    cmp r0, '9'
+    jg .pf_no
+    lea r1, [r7 + 1]
+    lea r2, [bp - 8]
+    mov r3, 10
+    call strtol
+    mov r1, qword [bp - 8]
+    movzx r2, byte [r1]
+    cmp r2, 0
+    jne .pf_no
+    cmp r0, 0
+    jl .pf_no
+    cmp r0, 15
+    jg .pf_no
+    jmp .pf_done
+.pf_no:
+    mov r0, -1
+.pf_done:
+    add sp, 40
+    pop r7
+    pop bp
+    ret
+
+parse_number:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    sub sp, 32
+    mov r7, r1
+    mov r8, r2
+    cmp r7, 0
+    je .pn_fail
+    movzx r0, byte [r7]
+    cmp r0, 0
+    je .pn_fail
+    cmp r0, 39
+    jne .pn_try_int
+    movzx r1, byte [r7 + 1]
+    cmp r1, 0
+    je .pn_fail
+    cmp r1, 92
+    jne .pn_single_char
+    movzx r2, byte [r7 + 3]
+    cmp r2, 39
+    jne .pn_fail
+    movzx r1, byte [r7 + 2]
+    cmp r1, 'n'
+    jne .pn_esc_t
+    mov r1, 10
+    jmp .pn_store_char
+.pn_esc_t:
+    cmp r1, 't'
+    jne .pn_esc_r
+    mov r1, 9
+    jmp .pn_store_char
+.pn_esc_r:
+    cmp r1, 'r'
+    jne .pn_esc_0
+    mov r1, 13
+    jmp .pn_store_char
+.pn_esc_0:
+    cmp r1, '0'
+    jne .pn_store_char
+    mov r1, 0
+.pn_store_char:
+    mov qword [r8], r1
+    mov r0, 1
+    jmp .pn_done
+.pn_single_char:
+    movzx r2, byte [r7 + 2]
+    cmp r2, 39
+    jne .pn_fail
+    mov qword [r8], r1
+    mov r0, 1
+    jmp .pn_done
+.pn_try_int:
+    mov r1, r7
+    lea r2, [bp - 24]
+    mov r3, 0
+    call _strtoi64
+    mov r1, qword [bp - 24]
+    movzx r2, byte [r1]
+    cmp r2, 0
+    jne .pn_fail
+    mov qword [r8], r0
+    mov r0, 1
+    jmp .pn_done
+.pn_fail:
+    mov r0, 0
+.pn_done:
+    add sp, 32
+    pop r8
+    pop r7
+    pop bp
+    ret

@@ -1,0 +1,2140 @@
+extern strcmp
+
+extern sym_table_ptr
+extern sec_code_size
+extern reloc_table_ptr
+extern reloc_count
+extern current_pass
+
+extern fatal_err
+extern find_symbol
+extern emit8
+extern emit16
+extern emit32
+extern emit64
+extern add_reloc
+
+global assemble_instruction
+
+.rodata
+	err_sp_idx:		db "SP cannot be used as index register", 0
+	err_imm_ovf:		db "Immediate out of 32-bit signed range", 0
+	err_bad_push:		db "Invalid operand for push", 0
+	err_bad_pop:		db "Invalid operand for pop", 0
+	err_bad_mov:		db "Unsupported operand combination for mov", 0
+	err_bad_movx:		db "movsx/movzx require reg, byte/word/dword [mem]", 0
+	err_bad_movx_sz:	db "Invalid memory size for movsx/movzx", 0
+	err_bad_lea_dst:	db "lea destination must be register", 0
+	err_bad_lea_src:	db "Invalid source for lea", 0
+	err_bad_alu:		db "Invalid operands for ALU instruction", 0
+	err_bad_test:		db "Invalid operands for test", 0
+	err_bad_imul:		db "Invalid operands for imul", 0
+	err_bad_div:		db "Invalid operand for idiv/div", 0
+	err_bad_unary:		db "Invalid operand for unary instruction", 0
+	err_bad_shift:		db "Shifts require reg, imm8 or reg, r1", 0
+	err_bad_call:		db "Invalid operand for call", 0
+	err_bad_jmp:		db "Invalid operand for jmp", 0
+	err_bad_jcc:		db "Conditional jump requires label", 0
+	err_bad_movsd:		db "Invalid operands for movsd", 0
+	err_bad_sse:		db "Invalid operands for SSE arithmetic", 0
+	err_bad_ucomi:		db "ucomisd requires f_reg, f_reg", 0
+	err_bad_cvt1:		db "cvtsi2sd requires f_reg, gpr", 0
+	err_bad_cvt2:		db "cvttsd2si requires gpr, f_reg", 0
+	err_unk_inst:		db "Unknown instruction", 0
+
+	m_nop:			db "nop", 0
+	m_ret:			db "ret", 0
+	m_push:			db "push", 0
+	m_pop:			db "pop", 0
+	m_mov:			db "mov", 0
+	m_movsx:		db "movsx", 0
+	m_movzx:		db "movzx", 0
+	m_lea:			db "lea", 0
+	m_add:			db "add", 0
+	m_or:			db "or", 0
+	m_and:			db "and", 0
+	m_sub:			db "sub", 0
+	m_xor:			db "xor", 0
+	m_cmp:			db "cmp", 0
+	m_test:			db "test", 0
+	m_imul:			db "imul", 0
+	m_idiv:			db "idiv", 0
+	m_div:			db "div", 0
+	m_neg:			db "neg", 0
+	m_not:			db "not", 0
+	m_inc:			db "inc", 0
+	m_dec:			db "dec", 0
+	m_shl:			db "shl", 0
+	m_shr:			db "shr", 0
+	m_sar:			db "sar", 0
+	m_call:			db "call", 0
+	m_jmp:			db "jmp", 0
+	m_je:			db "je", 0
+	m_jz:			db "jz", 0
+	m_jne:			db "jne", 0
+	m_jnz:			db "jnz", 0
+	m_jb:			db "jb", 0
+	m_jae:			db "jae", 0
+	m_jbe:			db "jbe", 0
+	m_ja:			db "ja", 0
+	m_jl:			db "jl", 0
+	m_jge:			db "jge", 0
+	m_jle:			db "jle", 0
+	m_jg:			db "jg", 0
+	m_movsd:		db "movsd", 0
+	m_addsd:		db "addsd", 0
+	m_subsd:		db "subsd", 0
+	m_mulsd:		db "mulsd", 0
+	m_divsd:		db "divsd", 0
+	m_ucomisd:		db "ucomisd", 0
+	m_cvtsi2sd:		db "cvtsi2sd", 0
+	m_cvttsd2si:		db "cvttsd2si", 0
+
+.code
+emit_rex:
+	mov r0, 0x40
+	cmp r1, 0
+	je .er_chk_reg
+	or r0, 0x08
+.er_chk_reg:
+	cmp r2, 0
+	jl .er_chk_idx
+	test r2, 8
+	jz .er_chk_idx
+	or r0, 0x04
+.er_chk_idx:
+	cmp r3, 0
+	jl .er_chk_rm
+	test r3, 8
+	jz .er_chk_rm
+	or r0, 0x02
+.er_chk_rm:
+	cmp r4, 0
+	jl .er_done_bits
+	test r4, 8
+	jz .er_done_bits
+	or r0, 0x01
+.er_done_bits:
+	cmp r0, 0x40
+	je .er_skip
+	mov r1, r0
+	jmp emit8
+.er_skip:
+	ret
+
+emit_rex_force:
+	mov r0, 0x40
+	cmp r1, 0
+	je .erf_chk_reg
+	or r0, 0x08
+.erf_chk_reg:
+	cmp r2, 0
+	jl .erf_chk_idx
+	test r2, 8
+	jz .erf_chk_idx
+	or r0, 0x04
+.erf_chk_idx:
+	cmp r3, 0
+	jl .erf_chk_rm
+	test r3, 8
+	jz .erf_chk_rm
+	or r0, 0x02
+.erf_chk_rm:
+	cmp r4, 0
+	jl .erf_emit
+	test r4, 8
+	jz .erf_emit
+	or r0, 0x01
+.erf_emit:
+	mov r1, r0
+	jmp emit8
+
+patch_last_reloc_extra:
+	mov r0, dword [current_pass]
+	cmp r0, 2
+	jne .plre_done
+	mov r2, dword [reloc_count]
+	cmp r2, 0
+	jle .plre_done
+	dec r2
+	imul r2, 144
+	add r2, qword [reloc_table_ptr]
+	add r1, 4
+	mov dword [r2 + 136], r1
+.plre_done:
+	ret
+
+emit_modrm_mem:
+	push bp
+	mov bp, sp
+	push r7
+	push r8
+	push r9
+	push r10
+	push r11
+	push r12
+	sub sp, 32
+
+	mov r7, r1
+	and r7, 7
+	mov r8, r2
+
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	je .emm_not_rip
+
+	mov r1, r7
+	shl r1, 3
+	or r1, 5
+	call emit8
+
+	mov r1, 1
+	mov r2, dword [sec_code_size]
+	lea r3, [r8 + 40]
+	mov r4, 4
+	call add_reloc
+
+	mov r1, 0
+	call emit32
+	jmp .emm_done
+
+.emm_not_rip:
+	movsx r9, dword [r8 + 12]
+	movsx r10, dword [r8 + 16]
+
+	cmp r9, -1
+	jne .emm_has_reg
+	cmp r10, -1
+	jne .emm_has_reg
+
+	mov r1, r7
+	shl r1, 3
+	or r1, 4
+	call emit8
+	mov r1, 0x25
+	call emit8
+	mov r1, dword [r8 + 24]
+	call emit32
+	jmp .emm_done
+
+.emm_has_reg:
+	cmp r10, 4
+	jne .emm_idx_ok
+	lea r1, err_sp_idx
+	call fatal_err
+.emm_idx_ok:
+	mov r11, 0
+	cmp r10, -1
+	jne .emm_set_sib
+	cmp r9, -1
+	je .emm_chk_base_low
+	mov r0, r9
+	and r0, 7
+	cmp r0, 4
+	jne .emm_chk_base_low
+.emm_set_sib:
+	mov r11, 1
+
+.emm_chk_base_low:
+	mov r12, 5
+	cmp r9, -1
+	je .emm_calc_mod
+	mov r12, r9
+	and r12, 7
+
+.emm_calc_mod:
+	cmp r9, -1
+	jne .emm_mod_has_base
+	mov qword [bp - 56], 0
+	jmp .emm_emit_modrm
+.emm_mod_has_base:
+	movsx r0, dword [r8 + 24]
+	cmp r0, 0
+	jne .emm_mod_chk_d8
+	mov r1, r9
+	and r1, 7
+	cmp r1, 5
+	je .emm_mod_chk_d8
+	mov qword [bp - 56], 0
+	jmp .emm_emit_modrm
+.emm_mod_chk_d8:
+	cmp r0, -128
+	jl .emm_mod_d32
+	cmp r0, 127
+	jg .emm_mod_d32
+	mov qword [bp - 56], 1
+	jmp .emm_emit_modrm
+.emm_mod_d32:
+	mov qword [bp - 56], 2
+
+.emm_emit_modrm:
+	mov r2, qword [bp - 56]
+	cmp r11, 0
+	jne .emm_with_sib
+
+	mov r1, r2
+	shl r1, 6
+	mov r0, r7
+	shl r0, 3
+	or r1, r0
+	or r1, r12
+	call emit8
+	jmp .emm_emit_disp
+
+.emm_with_sib:
+	mov r1, r2
+	shl r1, 6
+	mov r0, r7
+	shl r0, 3
+	or r1, r0
+	or r1, 4
+	call emit8
+
+	mov r0, dword [r8 + 20]
+	mov r3, 0
+	cmp r0, 2
+	jne .emm_sc4
+	mov r3, 1
+	jmp .emm_sc_done
+.emm_sc4:
+	cmp r0, 4
+	jne .emm_sc8
+	mov r3, 2
+	jmp .emm_sc_done
+.emm_sc8:
+	cmp r0, 8
+	jne .emm_sc_done
+	mov r3, 3
+.emm_sc_done:
+	mov r4, 4
+	cmp r10, -1
+	je .emm_sib_pack
+	mov r4, r10
+	and r4, 7
+.emm_sib_pack:
+	shl r3, 6
+	shl r4, 3
+	or r3, r4
+	or r3, r12
+	mov r1, r3
+	call emit8
+
+.emm_emit_disp:
+	mov r2, qword [bp - 56]
+	cmp r9, -1
+	je .emm_disp32
+	cmp r2, 2
+	je .emm_disp32
+	cmp r2, 1
+	je .emm_disp8
+	jmp .emm_done
+
+.emm_disp8:
+	mov r1, dword [r8 + 24]
+	call emit8
+	jmp .emm_done
+
+.emm_disp32:
+	mov r1, dword [r8 + 24]
+	call emit32
+
+.emm_done:
+	add sp, 32
+	pop r12
+	pop r11
+	pop r10
+	pop r9
+	pop r8
+	pop r7
+	pop bp
+	ret
+
+emit_alu_rr:
+	push r7
+	push r8
+	push r9
+	sub sp, 32
+	mov r7, r1
+	mov r8, r2
+	mov r9, r3
+
+	mov r1, 1
+	mov r2, r9
+	mov r3, -1
+	mov r4, r8
+	call emit_rex
+
+	mov r1, r7
+	call emit8
+
+	mov r1, r9
+	and r1, 7
+	shl r1, 3
+	mov r0, r8
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+
+	add sp, 32
+	pop r9
+	pop r8
+	pop r7
+	ret
+
+emit_alu_rm:
+	push r7
+	push r8
+	push r9
+	push r10
+	sub sp, 40
+	mov r7, r1
+	mov r8, r2
+	mov r9, r3
+
+	mov r10, dword [r9 + 8]
+	cmp r10, 0
+	jne .earm_sz_ok
+	mov r10, 8
+.earm_sz_ok:
+	cmp r10, 2
+	jne .earm_no16
+	mov r1, 0x66
+	call emit8
+.earm_no16:
+	mov r1, 0
+	cmp r10, 8
+	jne .earm_w0
+	mov r1, 1
+.earm_w0:
+	mov r2, r8
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .earm_rex
+	movsx r4, dword [r9 + 12]
+.earm_rex:
+	call emit_rex
+
+	mov r1, r7
+	cmp r10, 1
+	jne .earm_op
+	dec r1
+.earm_op:
+	call emit8
+
+	mov r1, r8
+	mov r2, r9
+	call emit_modrm_mem
+
+	add sp, 40
+	pop r10
+	pop r9
+	pop r8
+	pop r7
+	ret
+
+emit_alu_mr:
+	push r7
+	push r8
+	push r9
+	push r10
+	sub sp, 40
+	mov r7, r1
+	mov r8, r2
+	mov r9, r3
+	mov r10, dword [r8 + 8]
+	cmp r10, 0
+	jne .eamr_sz_ok
+	mov r10, 8
+.eamr_sz_ok:
+	cmp r10, 2
+	jne .eamr_no16
+	mov r1, 0x66
+	call emit8
+.eamr_no16:
+	mov r1, 0
+	cmp r10, 8
+	jne .eamr_w0
+	mov r1, 1
+.eamr_w0:
+	mov r2, r9
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .eamr_rex
+	movsx r4, dword [r8 + 12]
+.eamr_rex:
+	call emit_rex
+	mov r1, r7
+	cmp r10, 1
+	jne .eamr_op
+	dec r1
+.eamr_op:
+	call emit8
+	mov r1, r9
+	mov r2, r8
+	call emit_modrm_mem
+	add sp, 40
+	pop r10
+	pop r9
+	pop r8
+	pop r7
+	ret
+
+emit_alu_ri:
+	push r7
+	push r8
+	push r9
+	sub sp, 32
+	mov r7, r1
+	mov r8, r2
+	mov r9, r3
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, r8
+	call emit_rex
+	cmp r9, -128
+	jl .eari_32
+	cmp r9, 127
+	jg .eari_32
+	mov r1, 0x83
+	call emit8
+	mov r1, r7
+	shl r1, 3
+	mov r0, r8
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	mov r1, r9
+	call emit8
+	jmp .eari_done
+.eari_32:
+	mov r0, -2147483648
+	cmp r9, r0
+	jl .eari_ovf
+	mov r0, 2147483647
+	cmp r9, r0
+	jg .eari_ovf
+	mov r1, 0x81
+	call emit8
+	mov r1, r7
+	shl r1, 3
+	mov r0, r8
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	mov r1, r9
+	call emit32
+	jmp .eari_done
+.eari_ovf:
+	lea r1, err_imm_ovf
+	call fatal_err
+.eari_done:
+	add sp, 32
+	pop r9
+	pop r8
+	pop r7
+	ret
+
+emit_alu_mi:
+	push r7
+	push r8
+	push r9
+	push r10
+	sub sp, 40
+	mov r7, r1
+	mov r8, r2
+	mov r9, r3
+	mov r10, dword [r8 + 8]
+	cmp r10, 0
+	jne .eami_sz_ok
+	mov r10, 8
+.eami_sz_ok:
+	cmp r10, 2
+	jne .eami_no16
+	mov r1, 0x66
+	call emit8
+.eami_no16:
+	mov r1, 0
+	cmp r10, 8
+	jne .eami_w0
+	mov r1, 1
+.eami_w0:
+	mov r2, -1
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .eami_rex
+	movsx r4, dword [r8 + 12]
+.eami_rex:
+	call emit_rex
+	cmp r10, 1
+	jne .eami_not1
+	mov r1, 0x80
+	call emit8
+	mov r1, r7
+	mov r2, r8
+	call emit_modrm_mem
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	je .eami_1_imm
+	mov r1, 1
+	call patch_last_reloc_extra
+.eami_1_imm:
+	mov r1, r9
+	call emit8
+	jmp .eami_done
+.eami_not1:
+	cmp r9, -128
+	jl .eami_big
+	cmp r9, 127
+	jg .eami_big
+	mov r1, 0x83
+	call emit8
+	mov r1, r7
+	mov r2, r8
+	call emit_modrm_mem
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	je .eami_s_imm
+	mov r1, 1
+	call patch_last_reloc_extra
+.eami_s_imm:
+	mov r1, r9
+	call emit8
+	jmp .eami_done
+.eami_big:
+	mov r1, 0x81
+	call emit8
+	mov r1, r7
+	mov r2, r8
+	call emit_modrm_mem
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	je .eami_b_imm
+	mov r1, 2
+	cmp r10, 2
+	je .eami_b_patch
+	mov r1, 4
+.eami_b_patch:
+	call patch_last_reloc_extra
+.eami_b_imm:
+	cmp r10, 2
+	jne .eami_b32
+	mov r1, r9
+	call emit16
+	jmp .eami_done
+.eami_b32:
+	mov r1, r9
+	call emit32
+.eami_done:
+	add sp, 40
+	pop r10
+	pop r9
+	pop r8
+	pop r7
+	ret
+
+emit_branch:
+	push r7
+	push r8
+	push r9
+	push r10
+	sub sp, 40
+	mov r7, r1
+	mov r8, r2
+	mov r9, r3
+	mov r10, r4
+	mov r1, r7
+	call emit8
+	cmp r10, 0
+	je .ebr_find
+	mov r1, r8
+	call emit8
+.ebr_find:
+	mov r1, r9
+	call find_symbol
+	mov r7, r0
+	mov r0, dword [current_pass]
+	cmp r0, 2
+	jne .ebr_reloc
+	cmp r7, -1
+	je .ebr_reloc
+	imul r7, 144
+	add r7, qword [sym_table_ptr]
+	mov r0, dword [r7 + 140]
+	cmp r0, 0
+	je .ebr_reloc
+	mov r0, dword [r7 + 128]
+	cmp r0, 1
+	jne .ebr_reloc
+	mov r1, dword [r7 + 132]
+	mov r2, dword [sec_code_size]
+	add r2, 4
+	sub r1, r2
+	call emit32
+	jmp .ebr_done
+.ebr_reloc:
+	mov r1, 1
+	mov r2, dword [sec_code_size]
+	mov r3, r9
+	mov r4, 4
+	call add_reloc
+	mov r1, 0
+	call emit32
+.ebr_done:
+	add sp, 40
+	pop r10
+	pop r9
+	pop r8
+	pop r7
+	ret
+
+assemble_instruction:
+	push bp
+	mov bp, sp
+	push r7
+	push r8
+	push r9
+	push r10
+	push r11
+	sub sp, 40
+	mov r7, r1
+	mov r8, r2
+	mov r9, r3
+
+	mov r1, r7
+	lea r2, m_nop
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_ret
+	mov r1, 0x90
+	call emit8
+	jmp .ai_done
+
+.ai_chk_ret:
+	mov r1, r7
+	lea r2, m_ret
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_push
+	mov r1, 0xC3
+	call emit8
+	jmp .ai_done
+
+.ai_chk_push:
+	mov r1, r7
+	lea r2, m_push
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_pop
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_push_imm
+	mov r10, dword [r8 + 4]
+	cmp r10, 8
+	jl .ai_push_r_no_rex
+	mov r1, 0x41
+	call emit8
+.ai_push_r_no_rex:
+	mov r1, r10
+	and r1, 7
+	add r1, 0x50
+	call emit8
+	jmp .ai_done
+.ai_push_imm:
+	cmp r0, 3
+	jne .ai_push_err
+	mov r10, qword [r8 + 32]
+	cmp r10, -128
+	jl .ai_push_i32
+	cmp r10, 127
+	jg .ai_push_i32
+	mov r1, 0x6A
+	call emit8
+	mov r1, r10
+	call emit8
+	jmp .ai_done
+.ai_push_i32:
+	mov r1, 0x68
+	call emit8
+	mov r1, r10
+	call emit32
+	jmp .ai_done
+.ai_push_err:
+	lea r1, err_bad_push
+	call fatal_err
+
+.ai_chk_pop:
+	mov r1, r7
+	lea r2, m_pop
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_mov
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_pop_err
+	mov r10, dword [r8 + 4]
+	cmp r10, 8
+	jl .ai_pop_no_rex
+	mov r1, 0x41
+	call emit8
+.ai_pop_no_rex:
+	mov r1, r10
+	and r1, 7
+	add r1, 0x58
+	call emit8
+	jmp .ai_done
+.ai_pop_err:
+	lea r1, err_bad_pop
+	call fatal_err
+
+.ai_chk_mov:
+	mov r1, r7
+	lea r2, m_mov
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_movx
+	mov r10, dword [r8 + 0]
+	mov r11, dword [r9 + 0]
+	cmp r10, 1
+	jne .ai_mov_mem_src
+	cmp r11, 1
+	jne .ai_mov_reg_imm
+	mov r1, 0x89
+	mov r2, dword [r8 + 4]
+	mov r3, dword [r9 + 4]
+	call emit_alu_rr
+	jmp .ai_done
+.ai_mov_reg_imm:
+	cmp r11, 3
+	jne .ai_mov_reg_lbl
+	mov r10, dword [r8 + 4]
+	mov r11, qword [r9 + 32]
+	cmp r11, 0
+	jl .ai_mov_ri_neg
+	mov r0, 0xFFFFFFFF
+	cmp r11, r0
+	jg .ai_mov_ri_64
+	cmp r10, 8
+	jl .ai_mov_ri32_nr
+	mov r1, 0x41
+	call emit8
+.ai_mov_ri32_nr:
+	mov r1, r10
+	and r1, 7
+	add r1, 0xB8
+	call emit8
+	mov r1, r11
+	call emit32
+	jmp .ai_done
+.ai_mov_ri_neg:
+	mov r0, -2147483648
+	cmp r11, r0
+	jl .ai_mov_ri_64
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, r10
+	call emit_rex
+	mov r1, 0xC7
+	call emit8
+	mov r1, r10
+	and r1, 7
+	or r1, 0xC0
+	call emit8
+	mov r1, r11
+	call emit32
+	jmp .ai_done
+.ai_mov_ri_64:
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, r10
+	call emit_rex
+	mov r1, r10
+	and r1, 7
+	add r1, 0xB8
+	call emit8
+	mov r1, r11
+	call emit64
+	jmp .ai_done
+.ai_mov_reg_lbl:
+	cmp r11, 5
+	jne .ai_mov_reg_mem
+	mov r10, dword [r8 + 4]
+	mov r1, 1
+	mov r2, r10
+	mov r3, -1
+	mov r4, -1
+	call emit_rex
+	mov r1, 0x8D
+	call emit8
+	mov r1, r10
+	and r1, 7
+	shl r1, 3
+	or r1, 5
+	call emit8
+	mov r1, 1
+	mov r2, dword [sec_code_size]
+	lea r3, [r9 + 40]
+	mov r4, 4
+	call add_reloc
+	mov r1, 0
+	call emit32
+	jmp .ai_done
+.ai_mov_reg_mem:
+	cmp r11, 4
+	jne .ai_mov_err
+	mov r10, dword [r9 + 8]
+	cmp r10, 0
+	jne .ai_mrm_sz
+	mov r10, 8
+.ai_mrm_sz:
+	cmp r10, 1
+	jne .ai_mrm_2
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_mrm1_rex
+	movsx r4, dword [r9 + 12]
+.ai_mrm1_rex:
+	call emit_rex_force
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0xB6
+	call emit8
+	jmp .ai_mrm_modrm
+.ai_mrm_2:
+	cmp r10, 2
+	jne .ai_mrm_4
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_mrm2_rex
+	movsx r4, dword [r9 + 12]
+.ai_mrm2_rex:
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0xB7
+	call emit8
+	jmp .ai_mrm_modrm
+.ai_mrm_4:
+	cmp r10, 4
+	jne .ai_mrm_8
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_mrm4_rex
+	movsx r4, dword [r9 + 12]
+.ai_mrm4_rex:
+	call emit_rex
+	mov r1, 0x8B
+	call emit8
+	jmp .ai_mrm_modrm
+.ai_mrm_8:
+	mov r1, 1
+	mov r2, dword [r8 + 4]
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_mrm8_rex
+	movsx r4, dword [r9 + 12]
+.ai_mrm8_rex:
+	call emit_rex
+	mov r1, 0x8B
+	call emit8
+.ai_mrm_modrm:
+	mov r1, dword [r8 + 4]
+	mov r2, r9
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_mov_mem_src:
+	cmp r10, 4
+	jne .ai_mov_err
+	mov r10, dword [r8 + 8]
+	cmp r10, 0
+	jne .ai_mm_sz
+	mov r10, 8
+.ai_mm_sz:
+	cmp r11, 1
+	jne .ai_mov_mem_imm
+	cmp r10, 2
+	jne .ai_mmr_no16
+	mov r1, 0x66
+	call emit8
+.ai_mmr_no16:
+	cmp r10, 1
+	jne .ai_mmr_not1
+	mov r1, 0
+	mov r2, dword [r9 + 4]
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .ai_mmr1_rex
+	movsx r4, dword [r8 + 12]
+.ai_mmr1_rex:
+	call emit_rex_force
+	mov r1, 0x88
+	call emit8
+	jmp .ai_mmr_modrm
+.ai_mmr_not1:
+	mov r1, 0
+	cmp r10, 8
+	jne .ai_mmr_w0
+	mov r1, 1
+.ai_mmr_w0:
+	mov r2, dword [r9 + 4]
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .ai_mmr_rex
+	movsx r4, dword [r8 + 12]
+.ai_mmr_rex:
+	call emit_rex
+	mov r1, 0x89
+	call emit8
+.ai_mmr_modrm:
+	mov r1, dword [r9 + 4]
+	mov r2, r8
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_mov_mem_imm:
+	cmp r11, 3
+	jne .ai_mov_err
+	cmp r10, 2
+	jne .ai_mmi_no16
+	mov r1, 0x66
+	call emit8
+.ai_mmi_no16:
+	mov r1, 0
+	cmp r10, 8
+	jne .ai_mmi_w0
+	mov r1, 1
+.ai_mmi_w0:
+	mov r2, -1
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .ai_mmi_rex
+	movsx r4, dword [r8 + 12]
+.ai_mmi_rex:
+	call emit_rex
+	mov r1, 0xC7
+	cmp r10, 1
+	jne .ai_mmi_op
+	mov r1, 0xC6
+.ai_mmi_op:
+	call emit8
+	mov r1, 0
+	mov r2, r8
+	call emit_modrm_mem
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	je .ai_mmi_emit_imm
+	mov r1, 1
+	cmp r10, 1
+	je .ai_mmi_patch
+	mov r1, 2
+	cmp r10, 2
+	je .ai_mmi_patch
+	mov r1, 4
+.ai_mmi_patch:
+	call patch_last_reloc_extra
+.ai_mmi_emit_imm:
+	mov r1, qword [r9 + 32]
+	cmp r10, 1
+	jne .ai_mmi_i2
+	call emit8
+	jmp .ai_done
+.ai_mmi_i2:
+	cmp r10, 2
+	jne .ai_mmi_i4
+	call emit16
+	jmp .ai_done
+.ai_mmi_i4:
+	call emit32
+	jmp .ai_done
+.ai_mov_err:
+	lea r1, err_bad_mov
+	call fatal_err
+
+.ai_chk_movx:
+	mov r1, r7
+	lea r2, m_movsx
+	call strcmp
+	cmp r0, 0
+	je .ai_do_movx
+	mov r1, r7
+	lea r2, m_movzx
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_lea
+.ai_do_movx:
+	movzx r10, byte [r7 + 3]
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_movx_err
+	mov r0, dword [r9 + 0]
+	cmp r0, 4
+	jne .ai_movx_err
+	mov r11, dword [r9 + 8]
+	cmp r11, 0
+	jne .ai_movx_sz
+	mov r11, 1
+.ai_movx_sz:
+	mov r1, 1
+	mov r2, dword [r8 + 4]
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_movx_rex
+	movsx r4, dword [r9 + 12]
+.ai_movx_rex:
+	call emit_rex
+	cmp r11, 1
+	jne .ai_movx_2
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0xB6
+	cmp r10, 's'
+	jne .ai_movx_emit1
+	mov r1, 0xBE
+.ai_movx_emit1:
+	call emit8
+	jmp .ai_movx_modrm
+.ai_movx_2:
+	cmp r11, 2
+	jne .ai_movx_4
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0xB7
+	cmp r10, 's'
+	jne .ai_movx_emit2
+	mov r1, 0xBF
+.ai_movx_emit2:
+	call emit8
+	jmp .ai_movx_modrm
+.ai_movx_4:
+	cmp r11, 4
+	jne .ai_movx_sz_err
+	cmp r10, 's'
+	jne .ai_movx_sz_err
+	mov r1, 0x63
+	call emit8
+.ai_movx_modrm:
+	mov r1, dword [r8 + 4]
+	mov r2, r9
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_movx_err:
+	lea r1, err_bad_movx
+	call fatal_err
+.ai_movx_sz_err:
+	lea r1, err_bad_movx_sz
+	call fatal_err
+
+.ai_chk_lea:
+	mov r1, r7
+	lea r2, m_lea
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_alu
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	je .ai_lea_dst_ok
+	lea r1, err_bad_lea_dst
+	call fatal_err
+.ai_lea_dst_ok:
+	mov r10, dword [r8 + 4]
+	mov r0, dword [r9 + 0]
+	cmp r0, 5
+	jne .ai_lea_mem
+	mov r1, 1
+	mov r2, r10
+	mov r3, -1
+	mov r4, -1
+	call emit_rex
+	mov r1, 0x8D
+	call emit8
+	mov r1, r10
+	and r1, 7
+	shl r1, 3
+	or r1, 5
+	call emit8
+	mov r1, 1
+	mov r2, dword [sec_code_size]
+	lea r3, [r9 + 40]
+	mov r4, 4
+	call add_reloc
+	mov r1, 0
+	call emit32
+	jmp .ai_done
+.ai_lea_mem:
+	cmp r0, 4
+	jne .ai_lea_src_err
+	mov r1, 1
+	mov r2, r10
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_lea_rex
+	movsx r4, dword [r9 + 12]
+.ai_lea_rex:
+	call emit_rex
+	mov r1, 0x8D
+	call emit8
+	mov r1, r10
+	mov r2, r9
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_lea_src_err:
+	lea r1, err_bad_lea_src
+	call fatal_err
+
+.ai_chk_alu:
+	mov r1, r7
+	lea r2, m_add
+	call strcmp
+	cmp r0, 0
+	jne .ai_alu_or
+	mov r10, 0x01
+	mov r11, 0
+	jmp .ai_do_alu
+.ai_alu_or:
+	mov r1, r7
+	lea r2, m_or
+	call strcmp
+	cmp r0, 0
+	jne .ai_alu_and
+	mov r10, 0x09
+	mov r11, 1
+	jmp .ai_do_alu
+.ai_alu_and:
+	mov r1, r7
+	lea r2, m_and
+	call strcmp
+	cmp r0, 0
+	jne .ai_alu_sub
+	mov r10, 0x21
+	mov r11, 4
+	jmp .ai_do_alu
+.ai_alu_sub:
+	mov r1, r7
+	lea r2, m_sub
+	call strcmp
+	cmp r0, 0
+	jne .ai_alu_xor
+	mov r10, 0x29
+	mov r11, 5
+	jmp .ai_do_alu
+.ai_alu_xor:
+	mov r1, r7
+	lea r2, m_xor
+	call strcmp
+	cmp r0, 0
+	jne .ai_alu_cmp
+	mov r10, 0x31
+	mov r11, 6
+	jmp .ai_do_alu
+.ai_alu_cmp:
+	mov r1, r7
+	lea r2, m_cmp
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_test
+	mov r10, 0x39
+	mov r11, 7
+.ai_do_alu:
+	mov r0, dword [r8 + 0]
+	mov r1, dword [r9 + 0]
+	cmp r0, 1
+	jne .ai_alu_mem_dst
+	cmp r1, 1
+	jne .ai_alu_rm_chk
+	mov r1, r10
+	mov r2, dword [r8 + 4]
+	mov r3, dword [r9 + 4]
+	call emit_alu_rr
+	jmp .ai_done
+.ai_alu_rm_chk:
+	cmp r1, 4
+	jne .ai_alu_ri_chk
+	mov r1, r10
+	add r1, 2
+	mov r2, dword [r8 + 4]
+	mov r3, r9
+	call emit_alu_rm
+	jmp .ai_done
+.ai_alu_ri_chk:
+	cmp r1, 3
+	jne .ai_alu_err
+	mov r1, r11
+	mov r2, dword [r8 + 4]
+	mov r3, qword [r9 + 32]
+	call emit_alu_ri
+	jmp .ai_done
+.ai_alu_mem_dst:
+	cmp r0, 4
+	jne .ai_alu_err
+	cmp r1, 1
+	jne .ai_alu_mi_chk
+	mov r1, r10
+	mov r2, r8
+	mov r3, dword [r9 + 4]
+	call emit_alu_mr
+	jmp .ai_done
+.ai_alu_mi_chk:
+	cmp r1, 3
+	jne .ai_alu_err
+	mov r1, r11
+	mov r2, r8
+	mov r3, qword [r9 + 32]
+	call emit_alu_mi
+	jmp .ai_done
+.ai_alu_err:
+	lea r1, err_bad_alu
+	call fatal_err
+
+.ai_chk_test:
+	mov r1, r7
+	lea r2, m_test
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_imul
+	mov r0, dword [r8 + 0]
+	mov r1, dword [r9 + 0]
+	cmp r0, 1
+	jne .ai_test_err
+	cmp r1, 1
+	jne .ai_test_ri
+	mov r1, 0x85
+	mov r2, dword [r8 + 4]
+	mov r3, dword [r9 + 4]
+	call emit_alu_rr
+	jmp .ai_done
+.ai_test_ri:
+	cmp r1, 3
+	jne .ai_test_err
+	mov r10, dword [r8 + 4]
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, r10
+	call emit_rex
+	mov r1, 0xF7
+	call emit8
+	mov r1, r10
+	and r1, 7
+	or r1, 0xC0
+	call emit8
+	mov r1, qword [r9 + 32]
+	call emit32
+	jmp .ai_done
+.ai_test_err:
+	lea r1, err_bad_test
+	call fatal_err
+
+.ai_chk_imul:
+	mov r1, r7
+	lea r2, m_imul
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_div
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_imul_err
+	mov r10, dword [r8 + 4]
+	mov r0, dword [r9 + 0]
+	cmp r0, 1
+	jne .ai_imul_mem
+	mov r1, 1
+	mov r2, r10
+	mov r3, -1
+	mov r4, dword [r9 + 4]
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0xAF
+	call emit8
+	mov r1, r10
+	and r1, 7
+	shl r1, 3
+	mov r0, dword [r9 + 4]
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_imul_mem:
+	cmp r0, 4
+	jne .ai_imul_imm
+	mov r1, 1
+	mov r2, r10
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_imul_mrex
+	movsx r4, dword [r9 + 12]
+.ai_imul_mrex:
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0xAF
+	call emit8
+	mov r1, r10
+	mov r2, r9
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_imul_imm:
+	cmp r0, 3
+	jne .ai_imul_err
+	mov r1, 1
+	mov r2, r10
+	mov r3, -1
+	mov r4, r10
+	call emit_rex
+	mov r11, qword [r9 + 32]
+	cmp r11, -128
+	jl .ai_imul_i32
+	cmp r11, 127
+	jg .ai_imul_i32
+	mov r1, 0x6B
+	call emit8
+	mov r1, r10
+	and r1, 7
+	mov r0, r1
+	shl r1, 3
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	mov r1, r11
+	call emit8
+	jmp .ai_done
+.ai_imul_i32:
+	mov r1, 0x69
+	call emit8
+	mov r1, r10
+	and r1, 7
+	mov r0, r1
+	shl r1, 3
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	mov r1, r11
+	call emit32
+	jmp .ai_done
+.ai_imul_err:
+	lea r1, err_bad_imul
+	call fatal_err
+
+.ai_chk_div:
+	mov r1, r7
+	lea r2, m_idiv
+	call strcmp
+	cmp r0, 0
+	je .ai_do_div
+	mov r1, r7
+	lea r2, m_div
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_unary
+.ai_do_div:
+	movzx r10, byte [r7]
+	cmp r10, 'i'
+	jne .ai_div_unsigned
+	mov r1, 0x48
+	call emit8
+	mov r1, 0x99
+	call emit8
+	mov r11, 7
+	jmp .ai_div_op
+.ai_div_unsigned:
+	mov r1, 0x48
+	call emit8
+	mov r1, 0x31
+	call emit8
+	mov r1, 0xD2
+	call emit8
+	mov r11, 6
+.ai_div_op:
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_div_mem
+	mov r10, dword [r8 + 4]
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, r10
+	call emit_rex
+	mov r1, 0xF7
+	call emit8
+	mov r1, r11
+	shl r1, 3
+	mov r0, r10
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_div_mem:
+	cmp r0, 4
+	jne .ai_div_err
+	mov r1, 1
+	mov r2, -1
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .ai_div_mrex
+	movsx r4, dword [r8 + 12]
+.ai_div_mrex:
+	call emit_rex
+	mov r1, 0xF7
+	call emit8
+	mov r1, r11
+	mov r2, r8
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_div_err:
+	lea r1, err_bad_div
+	call fatal_err
+
+.ai_chk_unary:
+	mov r1, r7
+	lea r2, m_inc
+	call strcmp
+	cmp r0, 0
+	jne .ai_un_dec
+	mov r10, 0xFF
+	mov r11, 0
+	jmp .ai_do_unary
+.ai_un_dec:
+	mov r1, r7
+	lea r2, m_dec
+	call strcmp
+	cmp r0, 0
+	jne .ai_un_not
+	mov r10, 0xFF
+	mov r11, 1
+	jmp .ai_do_unary
+.ai_un_not:
+	mov r1, r7
+	lea r2, m_not
+	call strcmp
+	cmp r0, 0
+	jne .ai_un_neg
+	mov r10, 0xF7
+	mov r11, 2
+	jmp .ai_do_unary
+.ai_un_neg:
+	mov r1, r7
+	lea r2, m_neg
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_shift
+	mov r10, 0xF7
+	mov r11, 3
+.ai_do_unary:
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_un_mem
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, dword [r8 + 4]
+	call emit_rex
+	mov r1, r10
+	call emit8
+	mov r1, r11
+	shl r1, 3
+	mov r0, dword [r8 + 4]
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_un_mem:
+	cmp r0, 4
+	jne .ai_un_err
+	mov r1, 1
+	mov r2, -1
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .ai_un_mrex
+	movsx r4, dword [r8 + 12]
+.ai_un_mrex:
+	call emit_rex
+	mov r1, r10
+	call emit8
+	mov r1, r11
+	mov r2, r8
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_un_err:
+	lea r1, err_bad_unary
+	call fatal_err
+
+.ai_chk_shift:
+	mov r1, r7
+	lea r2, m_shl
+	call strcmp
+	cmp r0, 0
+	jne .ai_sh_shr
+	mov r11, 4
+	jmp .ai_do_shift
+.ai_sh_shr:
+	mov r1, r7
+	lea r2, m_shr
+	call strcmp
+	cmp r0, 0
+	jne .ai_sh_sar
+	mov r11, 5
+	jmp .ai_do_shift
+.ai_sh_sar:
+	mov r1, r7
+	lea r2, m_sar
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_call
+	mov r11, 7
+.ai_do_shift:
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_sh_err
+	mov r10, dword [r8 + 4]
+	mov r0, dword [r9 + 0]
+	cmp r0, 3
+	jne .ai_sh_reg
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, r10
+	call emit_rex
+	mov r1, 0xC1
+	call emit8
+	mov r1, r11
+	shl r1, 3
+	mov r0, r10
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	mov r1, qword [r9 + 32]
+	call emit8
+	jmp .ai_done
+.ai_sh_reg:
+	cmp r0, 1
+	jne .ai_sh_err
+	mov r0, dword [r9 + 4]
+	cmp r0, 1
+	jne .ai_sh_err
+	mov r1, 1
+	mov r2, -1
+	mov r3, -1
+	mov r4, r10
+	call emit_rex
+	mov r1, 0xD3
+	call emit8
+	mov r1, r11
+	shl r1, 3
+	mov r0, r10
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_sh_err:
+	lea r1, err_bad_shift
+	call fatal_err
+
+.ai_chk_call:
+	mov r1, r7
+	lea r2, m_call
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_jmp
+	mov r0, dword [r8 + 0]
+	cmp r0, 5
+	jne .ai_call_reg
+	mov r1, 0xE8
+	mov r2, 0
+	lea r3, [r8 + 40]
+	mov r4, 0
+	call emit_branch
+	jmp .ai_done
+.ai_call_reg:
+	cmp r0, 1
+	jne .ai_call_err
+	mov r10, dword [r8 + 4]
+	cmp r10, 8
+	jl .ai_call_nr
+	mov r1, 0x41
+	call emit8
+.ai_call_nr:
+	mov r1, 0xFF
+	call emit8
+	mov r1, r10
+	and r1, 7
+	or r1, 0xD0
+	call emit8
+	jmp .ai_done
+.ai_call_err:
+	lea r1, err_bad_call
+	call fatal_err
+
+.ai_chk_jmp:
+	mov r1, r7
+	lea r2, m_jmp
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_jcc
+	mov r0, dword [r8 + 0]
+	cmp r0, 5
+	jne .ai_jmp_reg
+	mov r1, 0xE9
+	mov r2, 0
+	lea r3, [r8 + 40]
+	mov r4, 0
+	call emit_branch
+	jmp .ai_done
+.ai_jmp_reg:
+	cmp r0, 1
+	jne .ai_jmp_err
+	mov r10, dword [r8 + 4]
+	cmp r10, 8
+	jl .ai_jmp_nr
+	mov r1, 0x41
+	call emit8
+.ai_jmp_nr:
+	mov r1, 0xFF
+	call emit8
+	mov r1, r10
+	and r1, 7
+	or r1, 0xE0
+	call emit8
+	jmp .ai_done
+.ai_jmp_err:
+	lea r1, err_bad_jmp
+	call fatal_err
+
+.ai_chk_jcc:
+	mov r1, r7
+	lea r2, m_je
+	call strcmp
+	cmp r0, 0
+	je .ai_jcc_84
+	mov r1, r7
+	lea r2, m_jz
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_ne
+.ai_jcc_84:
+	mov r10, 0x84
+	jmp .ai_do_jcc
+.ai_jcc_ne:
+	mov r1, r7
+	lea r2, m_jne
+	call strcmp
+	cmp r0, 0
+	je .ai_jcc_85
+	mov r1, r7
+	lea r2, m_jnz
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_jb
+.ai_jcc_85:
+	mov r10, 0x85
+	jmp .ai_do_jcc
+.ai_jcc_jb:
+	mov r1, r7
+	lea r2, m_jb
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_jae
+	mov r10, 0x82
+	jmp .ai_do_jcc
+.ai_jcc_jae:
+	mov r1, r7
+	lea r2, m_jae
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_jbe
+	mov r10, 0x83
+	jmp .ai_do_jcc
+.ai_jcc_jbe:
+	mov r1, r7
+	lea r2, m_jbe
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_ja
+	mov r10, 0x86
+	jmp .ai_do_jcc
+.ai_jcc_ja:
+	mov r1, r7
+	lea r2, m_ja
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_jl
+	mov r10, 0x87
+	jmp .ai_do_jcc
+.ai_jcc_jl:
+	mov r1, r7
+	lea r2, m_jl
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_jge
+	mov r10, 0x8C
+	jmp .ai_do_jcc
+.ai_jcc_jge:
+	mov r1, r7
+	lea r2, m_jge
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_jle
+	mov r10, 0x8D
+	jmp .ai_do_jcc
+.ai_jcc_jle:
+	mov r1, r7
+	lea r2, m_jle
+	call strcmp
+	cmp r0, 0
+	jne .ai_jcc_jg
+	mov r10, 0x8E
+	jmp .ai_do_jcc
+.ai_jcc_jg:
+	mov r1, r7
+	lea r2, m_jg
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_movsd
+	mov r10, 0x8F
+.ai_do_jcc:
+	mov r0, dword [r8 + 0]
+	cmp r0, 5
+	je .ai_jcc_ok
+	lea r1, err_bad_jcc
+	call fatal_err
+.ai_jcc_ok:
+	mov r1, 0x0F
+	mov r2, r10
+	lea r3, [r8 + 40]
+	mov r4, 1
+	call emit_branch
+	jmp .ai_done
+
+.ai_chk_movsd:
+	mov r1, r7
+	lea r2, m_movsd
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_sse_alu
+	mov r10, dword [r8 + 0]
+	mov r11, dword [r9 + 0]
+	cmp r10, 2
+	jne .ai_msd_mem_dst
+	cmp r11, 2
+	jne .ai_msd_rm
+	mov r1, 0xF2
+	call emit8
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	mov r3, -1
+	mov r4, dword [r9 + 4]
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0x10
+	call emit8
+	mov r1, dword [r8 + 4]
+	and r1, 7
+	shl r1, 3
+	mov r0, dword [r9 + 4]
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_msd_rm:
+	cmp r11, 4
+	jne .ai_msd_err
+	mov r1, 0xF2
+	call emit8
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_msd_rm_rex
+	movsx r4, dword [r9 + 12]
+.ai_msd_rm_rex:
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0x10
+	call emit8
+	mov r1, dword [r8 + 4]
+	mov r2, r9
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_msd_mem_dst:
+	cmp r10, 4
+	jne .ai_msd_err
+	cmp r11, 2
+	jne .ai_msd_err
+	mov r1, 0xF2
+	call emit8
+	mov r1, 0
+	mov r2, dword [r9 + 4]
+	movsx r3, dword [r8 + 16]
+	mov r4, -1
+	mov r0, dword [r8 + 28]
+	cmp r0, 0
+	jne .ai_msd_mr_rex
+	movsx r4, dword [r8 + 12]
+.ai_msd_mr_rex:
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0x11
+	call emit8
+	mov r1, dword [r9 + 4]
+	mov r2, r8
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_msd_err:
+	lea r1, err_bad_movsd
+	call fatal_err
+
+.ai_chk_sse_alu:
+	mov r1, r7
+	lea r2, m_addsd
+	call strcmp
+	cmp r0, 0
+	jne .ai_sse_mul
+	mov r10, 0x58
+	jmp .ai_do_sse_alu
+.ai_sse_mul:
+	mov r1, r7
+	lea r2, m_mulsd
+	call strcmp
+	cmp r0, 0
+	jne .ai_sse_sub
+	mov r10, 0x59
+	jmp .ai_do_sse_alu
+.ai_sse_sub:
+	mov r1, r7
+	lea r2, m_subsd
+	call strcmp
+	cmp r0, 0
+	jne .ai_sse_div
+	mov r10, 0x5C
+	jmp .ai_do_sse_alu
+.ai_sse_div:
+	mov r1, r7
+	lea r2, m_divsd
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_ucomisd
+	mov r10, 0x5E
+.ai_do_sse_alu:
+	mov r0, dword [r8 + 0]
+	cmp r0, 2
+	jne .ai_sse_err
+	mov r0, dword [r9 + 0]
+	cmp r0, 2
+	jne .ai_sse_mem
+	mov r1, 0xF2
+	call emit8
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	mov r3, -1
+	mov r4, dword [r9 + 4]
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, r10
+	call emit8
+	mov r1, dword [r8 + 4]
+	and r1, 7
+	shl r1, 3
+	mov r0, dword [r9 + 4]
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_sse_mem:
+	cmp r0, 4
+	jne .ai_sse_err
+	mov r1, 0xF2
+	call emit8
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	movsx r3, dword [r9 + 16]
+	mov r4, -1
+	mov r0, dword [r9 + 28]
+	cmp r0, 0
+	jne .ai_sse_mrex
+	movsx r4, dword [r9 + 12]
+.ai_sse_mrex:
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, r10
+	call emit8
+	mov r1, dword [r8 + 4]
+	mov r2, r9
+	call emit_modrm_mem
+	jmp .ai_done
+.ai_sse_err:
+	lea r1, err_bad_sse
+	call fatal_err
+
+.ai_chk_ucomisd:
+	mov r1, r7
+	lea r2, m_ucomisd
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_cvt1
+	mov r0, dword [r8 + 0]
+	cmp r0, 2
+	jne .ai_ucomi_err
+	mov r0, dword [r9 + 0]
+	cmp r0, 2
+	jne .ai_ucomi_err
+	mov r1, 0x66
+	call emit8
+	mov r1, 0
+	mov r2, dword [r8 + 4]
+	mov r3, -1
+	mov r4, dword [r9 + 4]
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0x2E
+	call emit8
+	mov r1, dword [r8 + 4]
+	and r1, 7
+	shl r1, 3
+	mov r0, dword [r9 + 4]
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_ucomi_err:
+	lea r1, err_bad_ucomi
+	call fatal_err
+
+.ai_chk_cvt1:
+	mov r1, r7
+	lea r2, m_cvtsi2sd
+	call strcmp
+	cmp r0, 0
+	jne .ai_chk_cvt2
+	mov r0, dword [r8 + 0]
+	cmp r0, 2
+	jne .ai_cvt1_err
+	mov r0, dword [r9 + 0]
+	cmp r0, 1
+	jne .ai_cvt1_err
+	mov r1, 0xF2
+	call emit8
+	mov r1, 1
+	mov r2, dword [r8 + 4]
+	mov r3, -1
+	mov r4, dword [r9 + 4]
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0x2A
+	call emit8
+	mov r1, dword [r8 + 4]
+	and r1, 7
+	shl r1, 3
+	mov r0, dword [r9 + 4]
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_cvt1_err:
+	lea r1, err_bad_cvt1
+	call fatal_err
+
+.ai_chk_cvt2:
+	mov r1, r7
+	lea r2, m_cvttsd2si
+	call strcmp
+	cmp r0, 0
+	jne .ai_unk
+	mov r0, dword [r8 + 0]
+	cmp r0, 1
+	jne .ai_cvt2_err
+	mov r0, dword [r9 + 0]
+	cmp r0, 2
+	jne .ai_cvt2_err
+	mov r1, 0xF2
+	call emit8
+	mov r1, 1
+	mov r2, dword [r8 + 4]
+	mov r3, -1
+	mov r4, dword [r9 + 4]
+	call emit_rex
+	mov r1, 0x0F
+	call emit8
+	mov r1, 0x2C
+	call emit8
+	mov r1, dword [r8 + 4]
+	and r1, 7
+	shl r1, 3
+	mov r0, dword [r9 + 4]
+	and r0, 7
+	or r1, r0
+	or r1, 0xC0
+	call emit8
+	jmp .ai_done
+.ai_cvt2_err:
+	lea r1, err_bad_cvt2
+	call fatal_err
+.ai_unk:
+	lea r1, err_unk_inst
+	call fatal_err
+
+.ai_done:
+	add sp, 40
+	pop r11
+	pop r10
+	pop r9
+	pop r8
+	pop r7
+	pop bp
+	ret

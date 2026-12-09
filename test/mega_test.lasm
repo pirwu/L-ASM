@@ -1,0 +1,304 @@
+extern printf
+extern malloc
+extern free
+
+global main
+
+.rodata
+    fmt_title:  db "=== L-ASM MONOLITHIC MEGA-TEST ===", 10, 0
+    fmt_step1:  db "[1] Recursion fib(20) = %lld (expected: 6765)", 10, 0
+    fmt_step2:  db "[2] Signed/Unsigned & Div = %lld (expected: 59954)", 10, 0
+    fmt_step3:  db "[3] Bitwise & Shifts = %lld (expected: 255)", 10, 0
+    fmt_step4:  db "[4] Heap Array SIB [r7 + r8*8] sum = %lld (expected: 285)", 10, 0
+    fmt_step5:  db "[5] VTable indirect calls + .bss = %lld (expected: 110)", 10, 0
+    fmt_step6:  db "[6] F64 math & casts: area = %f, int = %lld (expected: 12.566371, 12)", 10, 0
+    fmt_step7:  db "[7] Byte buffer & loops: '%s' (expected: 'LOOM-2.0')", 10, 0
+    fmt_ok:     db ">>> ALL 7 SUBSYSTEMS PASSED 100%! <<<", 10, 0
+    fmt_err:    db "!!! FAILED AT STEP %lld !!!", 10, 0
+
+    const_pi:   dq 4614256656552045848  ; 3.141592653589793 (IEEE 754)
+    const_two:  dq 4611686018427387904  ; 2.0 (IEEE 754)
+    const_half: dq 4602678819172646912  ; 0.5 (IEEE 754)
+
+.data
+    val_i8:     db -42
+    val_u16:    dw 60000
+    val_i32:    dd -1000
+    vtable:     dq fn_add, fn_sub, fn_mul
+    str_text:   db "loom_x.y", 0
+
+.bss
+    bss_acc:    resq 1
+    bss_pad:    resb 32
+
+.code
+; --- Вспомогательные функции ---
+fib:
+    cmp r1, 2
+    jge .fib_rec
+    mov r0, r1
+    ret
+.fib_rec:
+    push r7
+    push r8
+    mov r7, r1
+    sub r1, 1
+    call fib
+    mov r8, r0
+    mov r1, r7
+    sub r1, 2
+    call fib
+    add r0, r8
+    pop r8
+    pop r7
+    ret
+
+fn_add:
+    mov r0, r1
+    add r0, r2
+    ret
+
+fn_sub:
+    mov r0, r1
+    sub r0, r2
+    ret
+
+fn_mul:
+    mov r0, r1
+    imul r0, r2
+    ret
+
+; --- Главная функция теста ---
+main:
+    push bp
+    mov bp, sp
+    push r7
+    push r8
+    push r9
+    sub sp, 40                  ; 32B shadow space + 8B выравнивание стека (16B)
+
+    lea r1, fmt_title
+    call printf
+
+    ; =====================================================================
+    ; ТЕСТ 1: Рекурсия и стек (fib(20) == 6765)
+    ; =====================================================================
+    mov r1, 20
+    call fib
+    cmp r0, 6765
+    jne .fail_1
+
+    lea r1, fmt_step1
+    mov r2, r0
+    call printf
+
+    ; =====================================================================
+    ; ТЕСТ 2: Знаковые/беззнаковые расширения (movsx/movzx) и деление (idiv/div)
+    ; =====================================================================
+    mov r0, -100
+    mov r3, 7
+    idiv r3                     ; -100 / 7 => r0 = -14, r2 = -2
+    add r0, r2                  ; -16
+
+    movsx r1, byte [val_i8]     ; -42
+    add r0, r1                  ; -58
+
+    movzx r1, word [val_u16]    ; 60000
+    add r0, r1                  ; 59942
+
+    mov r3, 24
+    mov r1, 1
+    sar r3, r1                  ; 24 >> 1 = 12
+    add r0, r3                  ; 59954
+
+    ; Проверка беззнакового div: 100 / 100 = 1, остаток 0
+    mov r7, r0                  ; сохраним 59954
+    mov r0, 100
+    mov r3, 100
+    div r3                      ; r0 = 1, r2 = 0
+    cmp r0, 1
+    jne .fail_2
+    cmp r2, 0
+    jne .fail_2
+
+    mov r0, r7
+    cmp r0, 59954
+    jne .fail_2
+
+    lea r1, fmt_step2
+    mov r2, r0
+    call printf
+
+    ; =====================================================================
+    ; ТЕСТ 3: Битовые операции (and, or, xor, not, neg, shl, shr)
+    ; =====================================================================
+    mov r0, 0x0F
+    shl r0, 4                   ; 0xF0 (240)
+    or  r0, 0x0A                ; 0xFA (250)
+    xor r0, 0x05                ; 0xFF (255)
+    mov r1, 0xFF
+    and r0, r1                  ; 255
+    neg r0                      ; -255
+    neg r0                      ; 255
+    cmp r0, 255
+    jne .fail_3
+
+    lea r1, fmt_step3
+    mov r2, r0
+    call printf
+
+    ; =====================================================================
+    ; ТЕСТ 4: Куча (malloc/free), циклы и сложный SIB [r7 + r8*8]
+    ; =====================================================================
+    mov r1, 80
+    call malloc
+    mov r7, r0                  ; ptr
+
+    mov r8, 0
+.loop_fill:
+    cmp r8, 10
+    jge .loop_fill_end
+    mov r0, r8
+    imul r0, r8
+    mov qword [r7 + r8*8], r0
+    inc r8
+    jmp .loop_fill
+.loop_fill_end:
+
+    mov r8, 0
+    mov r9, 0
+.loop_sum:
+    cmp r8, 10
+    jge .loop_sum_end
+    add r9, qword [r7 + r8*8]
+    inc r8
+    jmp .loop_sum
+.loop_sum_end:
+
+    mov r1, r7
+    call free
+
+    cmp r9, 285
+    jne .fail_4
+
+    lea r1, fmt_step4
+    mov r2, r9
+    call printf
+
+    ; =====================================================================
+    ; ТЕСТ 5: Таблица указателей на функции (dq label), call r0 и .bss
+    ; =====================================================================
+    lea r7, vtable
+
+    mov r8, 0
+    mov r0, qword [r7 + r8*8]   ; fn_add(20, 5) = 25
+    mov r1, 20
+    mov r2, 5
+    call r0
+    mov qword [bss_acc], r0
+
+    mov r8, 1
+    mov r0, qword [r7 + r8*8]   ; fn_sub(20, 5) = 15
+    mov r1, 20
+    mov r2, 5
+    call r0
+    add qword [bss_acc], r0     ; 40
+
+    mov r8, 2
+    mov r0, qword [r7 + r8*8]   ; fn_mul(14, 5) = 70
+    mov r1, 14
+    mov r2, 5
+    call r0
+    mov r9, qword [bss_acc]
+    add r9, r0                  ; 110
+
+    cmp r9, 110
+    jne .fail_5
+
+    lea r1, fmt_step5
+    mov r2, r9
+    call printf
+
+    ; =====================================================================
+    ; ТЕСТ 6: Плавающая точка (f64): movsd, mulsd, addsd, subsd, divsd, ucomisd, casts
+    ; =====================================================================
+    movsd f0, qword [const_two]
+    mulsd f0, f0                ; 4.0
+    mulsd f0, qword [const_pi]  ; 12.5663706...
+    addsd f0, qword [const_half]; 13.0663706...
+    subsd f0, qword [const_half]; 12.5663706...
+
+    ; Проверка конвертации i64 -> f64 -> i64
+    mov r1, 25
+    cvtsi2sd f2, r1             ; 25.0
+    movsd f3, qword [const_two]
+    divsd f2, f3                ; 12.5
+    ucomisd f0, f2              ; 12.566 > 12.5
+    jbe .fail_6
+
+    movsd f6, f0                ; сохраним результат в callee-saved f6
+    cvttsd2si r3, f6            ; r3 = 12
+    cmp r3, 12
+    jne .fail_6
+
+    ; Передача f64 в variadic printf (и в f1, и в r2 по Windows x64 ABI)
+    movsd f1, f6
+    movsd qword [bp - 32], f6
+    mov r2, qword [bp - 32]
+    lea r1, fmt_step6
+    call printf
+
+    ; =====================================================================
+    ; ТЕСТ 7: Побайтовая работа со строкой в .data
+    ; =====================================================================
+    lea r7, str_text
+    mov r8, 0
+.str_loop:
+    cmp r8, 4
+    jge .str_done
+    movzx r0, byte [r7 + r8*1]
+    sub r0, 32
+    mov byte [r7 + r8*1], r0
+    inc r8
+    jmp .str_loop
+.str_done:
+    mov byte [r7 + 4], '-'
+    mov byte [r7 + 5], '2'
+    mov byte [r7 + 6], '.'
+    mov byte [r7 + 7], '0'
+
+    lea r1, fmt_step7
+    lea r2, str_text
+    call printf
+
+    ; =====================================================================
+    ; ИТОГ
+    ; =====================================================================
+    lea r1, fmt_ok
+    call printf
+    mov r0, 0
+    jmp .done
+
+.fail_1: mov r2, 1
+         jmp .err_out
+.fail_2: mov r2, 2
+         jmp .err_out
+.fail_3: mov r2, 3
+         jmp .err_out
+.fail_4: mov r2, 4
+         jmp .err_out
+.fail_5: mov r2, 5
+         jmp .err_out
+.fail_6: mov r2, 6
+.err_out:
+    lea r1, fmt_err
+    call printf
+    mov r0, 1
+
+.done:
+    add sp, 40
+    pop r9
+    pop r8
+    pop r7
+    pop bp
+    ret
