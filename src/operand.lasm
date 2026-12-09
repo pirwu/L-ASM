@@ -27,13 +27,10 @@ global parse_operand
     err_inv_disp:       db "Invalid displacement in memory operand", 0
 
 .code
-; =========================================================================
-; is_ws_or_lb(r1 = char) -> r0 = 1 если пробел/таб/'[' иначе 0
-; =========================================================================
 is_ws_or_lb:
-    cmp r1, 32                  ; ' '
+    cmp r1, 32
     je .iwl_yes
-    cmp r1, 9                   ; '\t'
+    cmp r1, 9
     je .iwl_yes
     cmp r1, '['
     je .iwl_yes
@@ -43,9 +40,6 @@ is_ws_or_lb:
     mov r0, 1
     ret
 
-; =========================================================================
-; parse_operand(r1 = str, r2 = op_ptr)
-; =========================================================================
 parse_operand:
     push bp
     mov bp, sp
@@ -55,20 +49,19 @@ parse_operand:
     push r10
     push r11
     push r12
-    sub sp, 128                 ; локальные буферы: [bp-112] term[64], [bp-128] tmp_num
+    sub sp, 128
 
-    mov r7, r1                  ; str
-    mov r8, r2                  ; op_ptr
+    mov r7, r1
+    mov r8, r2
 
-    ; Зануляем структуру Operand (168 байт)
     mov r1, r8
     mov r2, 0
     mov r3, 168
     call memset
 
-    mov dword [r8 + 12], -1     ; base = -1
-    mov dword [r8 + 16], -1     ; index = -1
-    mov dword [r8 + 20], 1      ; scale = 1
+    mov dword [r8 + 12], -1
+    mov dword [r8 + 16], -1
+    mov dword [r8 + 20], 1
 
     mov r1, r7
     call trim_str
@@ -77,11 +70,10 @@ parse_operand:
     movzx r0, byte [r7]
     cmp r0, 0
     jne .po_check_size
-    mov dword [r8 + 0], 0       ; OP_NONE
+    mov dword [r8 + 0], 0
     jmp .po_done
 
 .po_check_size:
-    ; Проверка byte / word / dword / qword
     mov r1, r7
     lea r2, kw_byte
     mov r3, 4
@@ -153,7 +145,7 @@ parse_operand:
     cmp r0, '['
     jne .po_not_mem
 
-    ; Операнд памяти [...]
+    ; ГЋДЏДєД‘Е•Г­Г¤ ДЏЕ•Д›Л™Е€ДЌ [...]
     mov r1, r7
     mov r2, ']'
     call strchr
@@ -162,13 +154,12 @@ parse_operand:
     lea r1, err_miss_rb
     call fatal_err
 .po_has_rb:
-    mov byte [r0], 0            ; закрываем строку на месте ']'
+    mov byte [r0], 0
     lea r1, [r7 + 1]
     call trim_str
-    mov r9, r0                  ; r9 = inner
-    mov dword [r8 + 0], 4       ; OP_MEM
+    mov r9, r0
+    mov dword [r8 + 0], 4
 
-    ; Проверяем, не является ли inner просто именем метки [label]
     mov r1, r9
     call parse_gpr
     cmp r0, -1
@@ -198,8 +189,7 @@ parse_operand:
     cmp r0, 1
     je .po_mem_expr
 
-    ; Это [label] -> RIP-relative
-    mov dword [r8 + 28], 1      ; rip_rel = 1
+    mov dword [r8 + 28], 1
     mov r1, r9
     call strlen
     cmp r0, 127
@@ -213,7 +203,6 @@ parse_operand:
     jmp .po_done
 
 .po_mem_expr:
-    ; Разбор термов: r9 = p, r10 = sign (1 или -1)
     mov r10, 1
 .po_term_loop:
     movzx r0, byte [r9]
@@ -242,8 +231,8 @@ parse_operand:
     jmp .po_term_loop
 
 .po_read_term:
-    lea r11, [bp - 112]         ; term buffer
-    mov r12, 0                  ; ti = 0
+    lea r11, [bp - 112]
+    mov r12, 0
 .po_rt_loop:
     movzx r0, byte [r9]
     cmp r0, 0
@@ -269,26 +258,25 @@ parse_operand:
     cmp r12, 0
     je .po_term_loop
 
-    ; Проверка на '*' (index*scale)
     mov r1, r11
     mov r2, '*'
     call strchr
     cmp r0, 0
     je .po_no_star
 
-    mov r12, r0                 ; ptr на '*'
+    mov r12, r0
     mov byte [r12], 0
-    inc r12                     ; r12 = строка после '*'
+    inc r12
 
     mov r1, r11
     call parse_gpr
     cmp r0, -1
     je .po_star_try_r2
 
-    mov dword [r8 + 16], r0     ; index = r1
+    mov dword [r8 + 16], r0
     mov r1, r12
     call atoi
-    mov dword [r8 + 20], r0     ; scale
+    mov dword [r8 + 20], r0
     jmp .po_chk_scale
 
 .po_star_try_r2:
@@ -299,10 +287,10 @@ parse_operand:
     lea r1, err_inv_scale_idx
     call fatal_err
 .po_star_r2_ok:
-    mov dword [r8 + 16], r0     ; index = r2
+    mov dword [r8 + 16], r0
     mov r1, r11
     call atoi
-    mov dword [r8 + 20], r0     ; scale
+    mov dword [r8 + 20], r0
 
 .po_chk_scale:
     mov r0, dword [r8 + 20]
@@ -323,19 +311,19 @@ parse_operand:
     cmp r0, -1
     je .po_term_disp
 
-    ; Регистр в адресе
+    ; ДђДєДѓДЌЕ„Е€Д‘ Гў Е•Г¤Д‘ДєЕ„Дє
     cmp r10, -1
     jne .po_reg_sign_ok
     lea r1, err_sub_reg
     call fatal_err
 .po_reg_sign_ok:
-    movsx r1, dword [r8 + 12]   ; base
+    movsx r1, dword [r8 + 12]
     cmp r1, -1
     jne .po_try_idx
-    mov dword [r8 + 12], r0     ; base = r
+    mov dword [r8 + 12], r0
     jmp .po_term_next
 .po_try_idx:
-    movsx r1, dword [r8 + 16]   ; index
+    movsx r1, dword [r8 + 16]
     cmp r1, -1
     jne .po_too_many_regs
 .po_too_many_regs:
@@ -353,19 +341,18 @@ parse_operand:
 .po_disp_ok:
     mov r0, qword [bp - 128]
     imul r0, r10
-    add dword [r8 + 24], r0     ; disp += sign * val
+    add dword [r8 + 24], r0
 
 .po_term_next:
     mov r10, 1
     jmp .po_term_loop
 
 .po_not_mem:
-    ; Проверка GPR
     mov r1, r7
     call parse_gpr
     cmp r0, -1
     je .po_try_freg
-    mov dword [r8 + 0], 1       ; OP_REG
+    mov dword [r8 + 0], 1
     mov dword [r8 + 4], r0
     jmp .po_done
 
@@ -374,7 +361,7 @@ parse_operand:
     call parse_freg
     cmp r0, -1
     je .po_try_imm
-    mov dword [r8 + 0], 2       ; OP_FREG
+    mov dword [r8 + 0], 2
     mov dword [r8 + 4], r0
     jmp .po_done
 
@@ -384,13 +371,13 @@ parse_operand:
     call parse_number
     cmp r0, 1
     jne .po_as_label
-    mov dword [r8 + 0], 3       ; OP_IMM
+    mov dword [r8 + 0], 3
     mov r0, qword [bp - 128]
     mov qword [r8 + 32], r0
     jmp .po_done
 
 .po_as_label:
-    mov dword [r8 + 0], 5       ; OP_LABEL
+    mov dword [r8 + 0], 5
     mov r1, r7
     call strlen
     cmp r0, 127
