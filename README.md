@@ -1,15 +1,35 @@
 # L-ASM (Loom Assembly) v1.1
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
-[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)]()
-[![Self-hosted: yes](https://img.shields.io/badge/self--hosted-yes-brightgreen)]()
-[![Version: 1.1](https://img.shields.io/badge/version-1.1-orange)]()
+[![License: GPL-3.0](https://shields.io)](LICENSE)
+[![Platform: Windows x64](https://shields.io)]()
+[![Self-hosted: yes](https://shields.io)]()
+[![Version: 1.1](https://shields.io)]()
 
 Self-hosted x86-64 assembler for Windows, written in itself. **No limits.**
 
 L-ASM is a small, educational x86-64 assembler with Intel-like syntax. It targets Windows PE32+ (COFF AMD64) and is completely self-hosted: the assembler itself is written in L-ASM and compiles itself byte-for-byte.
 
 Part of the Loom ecosystem. Linux/ELF64 support is planned.
+
+---
+
+## Table of Contents
+
+- [What's New in v1.1](#whats-new-in-v11)
+  - [1. No More Built-in Limits](#1-no-more-built-in-limits)
+  - [2. Bug Fixes & Improvements](#2-bug-fixes--improvements)
+- [Quick Start](#quick-start)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Hello, World](#hello-world)
+- [Instruction Set (v1.1)](#instruction-set-v11)
+- [Registers](#registers)
+- [Size Prefixes](#size-prefixes)
+- [Addressing Modes](#addressing-modes)
+- [Data Directives](#data-directives)
+- [Examples](#examples)
+- [Contributing & Testing](#contributing--testing)
+- [License](#license)
 
 ---
 
@@ -32,19 +52,7 @@ Part of the Loom ecosystem. Linux/ELF64 support is planned.
 
 > **Note:** The COFF/PE format itself is 32-bit (file offsets, `NumberOfSections = uint16_t`, `NumberOfSymbols = uint32_t`). The parser has no limits; the format physically cannot represent > 4 GB or > 65,535 sections. That is a format constraint, not a tool constraint.
 
-### 2. New Instructions
-
-| Mnemonic | Forms | Opcode |
-| :--- | :--- | :--- |
-| `lock` (prefix) | `lock <instr>` | `F0` |
-| `xchg` | `reg, reg` / `reg, mem` / `mem, reg` | `86/87 /r` |
-| `bt` | `reg, reg` / `mem, reg` / `reg, imm8` / `mem, imm8` | `0F A3 /r`, `0F BA /4 ib` |
-| `setcc` | `reg8` / `mem8` | `0F 90+cc /0` |
-| `cmovcc` | `reg, reg` / `reg, mem` | `0F 40+cc /r` |
-
-Supported `cc` variants: `e`/`z`, `ne`/`nz`, `b`/`c`/`nae`, `ae`/`nb`/`nc`, `be`/`na`, `a`/`nbe`, `l`/`nge`, `ge`/`nl`, `le`/`ng`, `g`/`nle`.
-
-### 3. Bug Fixes
+### 2. Bug Fixes & Improvements
 
 - **`REL32_1/2/4` for ALU `[mem], imm`:** `cmp dword [g_value], 99` now patches correctly.
 - **`[symbol + disp]`:** RIP-relative addressing with addend (e.g., `lea r1, [g_arr + 8]`, `mov r0, [g_value + 4]`).
@@ -145,7 +153,6 @@ Hello from L-ASM! Result = 45
 | **Shifts** | `shl`, `shr`, `sar` (`imm8` or `r1`/`cl`) |
 | **Control Flow** | `call`, `jmp`, `jcc` |
 | **SSE2 (`f64`)** | `movsd`, `addsd`, `subsd`, `mulsd`, `divsd`, `ucomisd`, `cvtsi2sd`, `cvttsd2si` |
-| **New in v1.1** | `lock`, `xchg`, `bt`, `setcc`, `cmovcc` |
 
 ---
 
@@ -225,27 +232,6 @@ String literals in `db "..."` support standard escape sequences: `\n`, `\r`, `\t
 ---
 
 ## Examples
-
-### `lock`, `xchg`, `bt`, `setcc`, and `cmovcc`
-
-```asm
-mov r0, 42
-lock xchg r0, dword [g_val]
-
-mov r0, 0x10
-mov r1, 4
-bt r0, r1
-jb .bit_set
-
-mov r0, 1
-mov r1, 2
-cmp r0, r1
-setl byte [g_flag]
-
-mov r2, 100
-mov r3, 200
-cmovl r2, r3
-```
 
 ### RIP-Relative Addressing with Addend
 
