@@ -5,7 +5,7 @@
 ![Self-hosted: yes](https://shields.io)
 ![Version](https://shields.io)
 
-Self-hosted x86-64 assembler for Windows, written in itself. **No limits.**
+Self-hosted x86-64 assembler for Windows, written in itself. No limits.
 
 L-ASM is a small, educational x86-64 assembler with Intel-like syntax. It targets Windows PE32+ (COFF AMD64) and is completely self-hosted: the assembler itself is written in L-ASM and compiles itself byte-for-byte.
 
