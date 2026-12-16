@@ -13,26 +13,6 @@ Part of the Loom ecosystem. Linux/ELF64 support is planned.
 
 ---
 
-## Table of Contents
-
-- [What's New in v1.1](#whats-new-in-v11)
-  - [1. No More Built-in Limits](#1-no-more-built-in-limits)
-  - [2. Bug Fixes & Improvements](#2-bug-fixes--improvements)
-- [Quick Start](#quick-start)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Hello, World](#hello-world)
-- [Instruction Set (v1.1)](#instruction-set-v11)
-- [Registers](#registers)
-- [Size Prefixes](#size-prefixes)
-- [Addressing Modes](#addressing-modes)
-- [Data Directives](#data-directives)
-- [Examples](#examples)
-- [Contributing & Testing](#contributing--testing)
-- [License](#license)
-
----
-
 ## What's New in v1.1
 
 ### 1. No More Built-in Limits
@@ -75,7 +55,7 @@ hello.exe
 ## Installation
 
 ### From MSI (Recommended)
-1. Download `l-asm-1.1.msi` from the [Releases](../../releases) page.
+1. Download `lasm-installer.exe` from the [Releases](../../releases) page.
 2. Run the installer.
 3. Open a new terminal window and verify installation:
    ```bat
