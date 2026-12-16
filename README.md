@@ -1,104 +1,126 @@
-# L-ASM (Loom Assembly)
+# L-ASM (Loom Assembly) v1.1
 
-> A self-hosted x86-64 assembler for Windows, written in itself.
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)]()
+[![Self-hosted: yes](https://img.shields.io/badge/self--hosted-yes-brightgreen)]()
+[![Version: 1.1](https://img.shields.io/badge/version-1.1-orange)]()
 
-![License](https://img.shields.io/badge/license-GPL--3.0-blue)
-![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
-![Self-hosted](https://img.shields.io/badge/self--hosted-yes-brightgreen)
-![Version](https://img.shields.io/badge/version-1.0-orange)
+Self-hosted x86-64 assembler for Windows, written in itself. **No limits.**
 
-L-ASM is a small, educational x86-64 assembler with an Intel-like syntax.
-It targets **Windows PE32+** (COFF AMD64) and is **self-hosted**: the
-assembler itself is written in L-ASM and compiles itself byte-for-byte.
+L-ASM is a small, educational x86-64 assembler with Intel-like syntax. It targets Windows PE32+ (COFF AMD64) and is completely self-hosted: the assembler itself is written in L-ASM and compiles itself byte-for-byte.
 
-Part of the **Loom** ecosystem. Linux/ELF64 support is planned.
+Part of the Loom ecosystem. Linux/ELF64 support is planned.
 
 ---
 
-## Features
+## Table of Contents
 
-- Intel-like syntax, easy to read: `mov r1, r2`, `[r7 + r8*8]`
-- Self-hosted compiler (`lasm1_0.exe` is built by L-ASM itself)
-- Two-pass assembler with relocations (`ADDR64`, `REL32..REL32_5`, `ADDR32NB`)
-- Sections: `.code` / `.text`, `.data`, `.rodata`, `.bss`
-- Data directives: `db`, `dw`, `dd`, `dq`, `resb`, `resw`, `resd`, `resq`
-- ~50 instructions: integer ALU, shifts, branches, `imul`/`idiv`/`div`,
-  `movsx`/`movzx`, `lea`, `call`/`jmp`/`jcc`, and a small SSE2 subset
-  (`movsd`, `addsd`, `subsd`, `mulsd`, `divsd`, `ucomisd`, `cvtsi2sd`, `cvttsd2si`)
-- COFF object output, PE32+ executable output via `llink`
-- Import resolution for `msvcrt.dll` and `kernel32.dll`
-- SIB addressing: `[base + index*scale + disp]`
-- RIP-relative addressing for labels: `[label]`
-- Modules: `extern` / `global`
+- [What's New in v1.1](#whats-new-in-v11)
+  - [1. No More Built-in Limits](#1-no-more-built-in-limits)
+  - [2. New Instructions](#2-new-instructions)
+  - [3. Bug Fixes](#3-bug-fixes)
+- [Quick Start](#quick-start)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Hello, World](#hello-world)
+- [Instruction Set (v1.1)](#instruction-set-v11)
+- [Registers](#registers)
+- [Size Prefixes](#size-prefixes)
+- [Addressing Modes](#addressing-modes)
+- [Data Directives](#data-directives)
+- [Examples](#examples)
+- [Contributing & Testing](#contributing--testing)
+- [License](#license)
 
 ---
 
-## Quick start
+## What's New in v1.1
+
+### 1. No More Built-in Limits
+
+| Limit | v1.0 | v1.1 |
+| :--- | :--- | :--- |
+| Section size | 4 MB (`MAX_SECT_SIZE`) | Unlimited (dynamic buffer, `realloc`) |
+| Symbol count | 16,384 | Unlimited |
+| Relocation count | 32,768 | Unlimited |
+| Label/name length | 127 bytes | Unlimited (`char *` + `strdup`) |
+| String literal length | Limited by section | Unlimited |
+| COFF string table | 512 KB fixed | Dynamic growth |
+| Input files (`llink`) | 256 | Unlimited |
+| `-L` paths | 32 | Unlimited |
+| `-l` libs | 64 | Unlimited |
+| DLL count (`llink`) | 64 / `MAX_DLLS` 1024 | Unlimited |
+
+> **Note:** The COFF/PE format itself is 32-bit (file offsets, `NumberOfSections = uint16_t`, `NumberOfSymbols = uint32_t`). The parser has no limits; the format physically cannot represent > 4 GB or > 65,535 sections. That is a format constraint, not a tool constraint.
+
+### 2. New Instructions
+
+| Mnemonic | Forms | Opcode |
+| :--- | :--- | :--- |
+| `lock` (prefix) | `lock <instr>` | `F0` |
+| `xchg` | `reg, reg` / `reg, mem` / `mem, reg` | `86/87 /r` |
+| `bt` | `reg, reg` / `mem, reg` / `reg, imm8` / `mem, imm8` | `0F A3 /r`, `0F BA /4 ib` |
+| `setcc` | `reg8` / `mem8` | `0F 90+cc /0` |
+| `cmovcc` | `reg, reg` / `reg, mem` | `0F 40+cc /r` |
+
+Supported `cc` variants: `e`/`z`, `ne`/`nz`, `b`/`c`/`nae`, `ae`/`nb`/`nc`, `be`/`na`, `a`/`nbe`, `l`/`nge`, `ge`/`nl`, `le`/`ng`, `g`/`nle`.
+
+### 3. Bug Fixes
+
+- **`REL32_1/2/4` for ALU `[mem], imm`:** `cmp dword [g_value], 99` now patches correctly.
+- **`[symbol + disp]`:** RIP-relative addressing with addend (e.g., `lea r1, [g_arr + 8]`, `mov r0, [g_value + 4]`).
+- **Windows x64 ABI in `main`:** `printf`/`ExitProcess` arguments are passed in `RCX`/`RDX`/`R8`/`R9` (`r1`/`r2`/`r3`/`r4`), not `RAX`.
+- **`dword`/`qword` prefixes:** Explicit size specifiers for memory operands. Without a prefix, `[...]` defaults to 8 bytes.
+
+---
+
+## Quick Start
 
 ```bat
-:: assemble
 lasm hello.lasm -o hello.exe
-
-:: run
 hello.exe
 ```
 
-`lasm` is a driver that runs `lasm1_0` (the assembler) and `llink` (the linker)
-for you — like `gcc` does for C.
+`lasm` is a driver that invokes `lasm1_1` (assembler) and `llink` (linker) automatically — similar to how `gcc` orchestrates C compilation.
+
+---
 
 ## Installation
 
-### From MSI (recommended)
+### From MSI (Recommended)
+1. Download `l-asm-1.1.msi` from the [Releases](../../releases) page.
+2. Run the installer.
+3. Open a new terminal window and verify installation:
+   ```bat
+   lasm --help
+   ```
 
-1. Download `l-asm-1.0.msi` from Releases.
-2. Run the installer. It puts `lasm.exe`, `lasm1_0.exe`, and `llink.exe`
-   into `%ProgramFiles%\L-ASM\` and adds that folder to `PATH`.
-3. Open a new terminal and run `lasm --help`.
+### From Source
+Requires **MSVC** or **MinGW-w64** for the C components, plus a prebuilt `lasm1_1.exe` from Releases for bootstrapping. Building from source produces:
+- `lasm.exe` — driver
+- `llink.exe` — PE32+ linker
+- `lasm1_0.exe` — self-hosted assembler
+- `lasm1_1.exe` — assembler
 
-### From source
-
-Requirements: MSVC (or MinGW-w64) for the C parts, plus a prebuilt
-`lasm1_0.exe` from Releases for bootstrapping.
-
-This builds:
-
-- `lasm.exe` — command-line driver (C)
-- `llink.exe` — linker (C)
-- `lasm1_0.exe` — assembler (self-hosted, built from `src/*.lasm`)
+---
 
 ## Usage
 
 ```text
 lasm [options] file.lasm [file2.lasm ...] [-o out.exe]
 
+Options:
   -c                 Compile only (produce .obj)
-  -o <path>          Output file
-  -L<dir>            Library search directory (passed to llink)
-  -l<lib>            Library name (passed to llink)
-  --subsystem <s>    console (default) or windows
-  -v                 Verbose: print each tool invocation
+  -o <path>          Output file path
+  -L<dir>            Add library search directory
+  -l<lib>            Link against library name
+  --subsystem <s>    Target subsystem: console (default) or windows
+  -v                 Enable verbose output
 ```
 
-### Examples
+---
 
-```bat
-:: single file -> exe
-lasm hello.lasm -o hello.exe
-
-:: multiple modules
-lasm main.lasm symbols.lasm -o app.exe
-
-:: compile only
-lasm -c main.lasm -o main.obj
-
-:: link manually
-lasm1_0 main.lasm -o main.obj
-llink main.obj -o app.exe
-```
-
-## Hello, world
-
-`hello.lasm`:
+## Hello, World
 
 ```asm
 extern printf
@@ -113,8 +135,8 @@ main:
     mov r10, 32
     sub sp, r10
 
-    lea r1, msg
-    mov r2, 45
+    lea r1, [msg]          ; arg1 = RCX = format string
+    mov r2, 45             ; arg2 = RDX = 45
     call printf
 
     mov r10, 32
@@ -124,109 +146,163 @@ main:
     ret
 ```
 
-```bat
-lasm hello.lasm -o hello.exe
-hello.exe
-```
-
-Output:
-
+**Output:**
 ```text
 Hello from L-ASM! Result = 45
 ```
 
-## How self-hosting works
+---
 
-`lasm1_0.exe` is produced by L-ASM from the sources in `src/`.
-The bootstrap chain is:
+## Instruction Set (v1.1)
 
-1. Download a prebuilt `lasm1_0.exe` from Releases (bootstrap binary).
-2. Build the next generation:
+| Category | Mnemonics |
+| :--- | :--- |
+| **No-op / Return** | `nop` (`90`), `ret` (`C3`) |
+| **Stack** | `push` reg/imm, `pop` reg |
+| **Data Movement** | `mov`, `movsx`, `movzx`, `lea` |
+| **ALU** | `add`, `or`, `and`, `sub`, `xor`, `cmp`, `test` |
+| **Multiply / Divide** | `imul`, `idiv`, `div` |
+| **Unary** | `neg`, `not`, `inc`, `dec` |
+| **Shifts** | `shl`, `shr`, `sar` (`imm8` or `r1`/`cl`) |
+| **Control Flow** | `call`, `jmp`, `jcc` |
+| **SSE2 (`f64`)** | `movsd`, `addsd`, `subsd`, `mulsd`, `divsd`, `ucomisd`, `cvtsi2sd`, `cvttsd2si` |
+| **New in v1.1** | `lock`, `xchg`, `bt`, `setcc`, `cmovcc` |
 
-   ```bat
-   lasm1_0 src\main.lasm src\symbols.lasm src\parser.lasm src\encoder.lasm src\operand.lasm -o lasm_gen2.obj
-   llink lasm_gen2.obj -o lasm_gen2.exe
-   ```
-
-3. Compare:
-
-   ```bat
-   fc /b lasm1_0.exe lasm_gen2.exe
-   ```
-
-4. If the files are identical, the fixed point is reached.
-
-## Project structure
-
-```text
-l-asm/
-├── src/            # assembler sources (written in L-ASM)
-├── test/           # mega_test.lasm, hello.lasm, ...
-├── README.md
-├── TUTORIAL.md
-└── LICENSE         # GPL-3.0
-```
-
-## Instruction set (summary)
-
-| Group | Mnemonics |
-|-------|-----------|
-| No-op / return | `nop`, `ret` |
-| Stack | `push`, `pop` |
-| Move | `mov`, `movsx`, `movzx`, `lea` |
-| ALU | `add`, `or`, `and`, `sub`, `xor`, `cmp`, `test` |
-| Multiply / divide | `imul`, `idiv`, `div` |
-| Unary | `neg`, `not`, `inc`, `dec` |
-| Shifts | `shl`, `shr`, `sar` |
-| Control flow | `call`, `jmp`, `je`, `jz`, `jne`, `jnz`, `jb`, `jae`, `jbe`, `ja`, `jl`, `jge`, `jle`, `jg` |
-| SSE2 (f64) | `movsd`, `addsd`, `subsd`, `mulsd`, `divsd`, `ucomisd`, `cvtsi2sd`, `cvttsd2si` |
+---
 
 ## Registers
 
-| L-ASM | x86-64 | Notes |
-|-------|--------|-------|
-| r0 | rax | return value, scratch |
-| r1 | rcx | arg0 / scratch |
-| r2 | rdx | arg1 / scratch |
-| r3 | r8 | arg2 / scratch |
-| r4 | r9 | arg3 / scratch |
-| r5–r6 | r10–r11 | scratch |
-| r7–r12 | rdi, rsi, rbx, r12–r15 | registers |
-| bp | rbp | frame pointer |
-| sp | rsp | stack pointer |
-| f0–f6 | xmm0–xmm6 | float registers |
+### General-Purpose Registers
 
-## Limitations
+| L-ASM | x86-64 | Windows x64 ABI Role |
+| :--- | :--- | :--- |
+| `r0` | `RAX` | Return value |
+| `r1` | `RCX` | Argument 1 |
+| `r2` | `RDX` | Argument 2 |
+| `r3` | `R8` | Argument 3 |
+| `r4` | `R9` | Argument 4 |
+| `r5` | `R10` | Scratch (volatile) |
+| `r6` | `R11` | Scratch (volatile) |
+| `r7` | `RDI` | Callee-saved |
+| `r8` | `RSI` | Callee-saved |
+| `r9` | `RBX` | Callee-saved |
+| `r10` | `R12` | Callee-saved |
+| `r11` | `R13` | Callee-saved |
+| `r12` | `R14` | Callee-saved |
+| `r13` | `R15` | Callee-saved |
+| `bp` | `RBP` | Frame pointer |
+| `sp` | `RSP` | Stack pointer |
 
-- Windows x64 only (PE32+ / COFF AMD64). Linux/ELF64 is planned.
-- No macros, no include. Modules via `extern`/`global`.
-- No debug info (`.debug` sections are ignored by `llink`).
-- No `.pdata`/`.xdata` (SEH/unwind) — `llink` drops them.
-- Max section size: 4 MB. Max symbols: 16384. Max relocations: 32768.
-- Max imports: 2048. Max DLLs: 64.
-- Variadic calls to `printf` with `%f` need a workaround:
-  pass the f64 value both in `f1` and in `r2` (see `mega_test.lasm`, step 6).
+### Floating-Point Registers
+- `f0`–`f15` map directly to `XMM0`–`XMM15`.
 
-## Roadmap
+> **Important:** `r1 = RCX`, `r2 = RDX`, `r3 = R8`, `r4 = R9` follow the Windows x64 calling convention for the first four integer arguments.
 
-- [ ] Linux / ELF64
-- [ ] Macros (`%macro`, `%endmacro`)
-- [ ] `include`
-- [ ] Debug info (CodeView / DWARF)
-- [ ] Short jumps and `imm8`/`imm32` optimization
-- [ ] More instructions: `cmov`, `setcc`, `xchg`, `adc`, `sbb`
-- [ ] Full Win64 ABI compliance (variadic `al` handling)
-- [ ] Loom toolchain integration (`loom build`)
+---
 
-## Contributing
+## Size Prefixes
 
-This is a one-person educational project. Issues and PRs are welcome,
-but response time may be slow.
+L-ASM does not have 32-bit or 8-bit register names (`eax`, `al`, etc.) — all `rN` registers are 64-bit. Use explicit size prefixes when accessing memory operands:
 
-Tests: run `test\mega_test.lasm` and check for `ALL 7 SUBSYSTEMS PASSED`.
+```asm
+mov r0, byte  [g_byte]     ; 8-bit
+mov r0, word  [g_word]     ; 16-bit
+mov r0, dword [g_value]    ; 32-bit (zero-extended)
+mov r0, qword [g_arr]      ; 64-bit
+```
+
+For `mov [mem], reg`, the operand size is determined by the prefix. Without a prefix, `[...]` defaults to **8 bytes** (`qword`).
+
+---
+
+## Addressing Modes
+
+L-ASM supports the following addressing modes:
+
+- **Register:** `r0`
+- **Immediate:** `42`
+- **RIP-relative symbol:** `[g_value]`
+- **RIP-relative with addend (v1.1):** `[g_arr + 8]`
+- **Register indirect:** `[r0]`
+- **Base + displacement:** `[r0 + 8]`
+- **Base + scaled index:** `[r0 + r1*4]`
+- **Base + scaled index + displacement:** `[r0 + r1*8 + 32]`
+- **Direct memory address:** `[0x1000]`
+
+---
+
+## Data Directives
+
+| Directive | Size | Example |
+| :--- | :--- | :--- |
+| `db` | 1 byte | `db "hello", 0` |
+| `dw` | 2 bytes | `dw 0x1234` |
+| `dd` | 4 bytes | `dd 42` |
+| `dq` | 8 bytes | `dq 0x1122334455667788` |
+| `resb` / `resw` / `resd` / `resq` | Reserve `1 / 2 / 4 / 8 × N` bytes | `resq 16` (`.bss` only) |
+
+String literals in `db "..."` support standard escape sequences: `\n`, `\r`, `\t`, `\0`, `\\`, `\"`.
+
+---
+
+## Examples
+
+### `lock`, `xchg`, `bt`, `setcc`, and `cmovcc`
+
+```asm
+mov r0, 42
+lock xchg r0, dword [g_val]
+
+mov r0, 0x10
+mov r1, 4
+bt r0, r1
+jb .bit_set
+
+mov r0, 1
+mov r1, 2
+cmp r0, r1
+setl byte [g_flag]
+
+mov r2, 100
+mov r3, 200
+cmovl r2, r3
+```
+
+### RIP-Relative Addressing with Addend
+
+```asm
+lea r0, [g_arr + 16]
+mov r1, qword [g_arr + 24]
+```
+
+### `dword` and `qword` Memory Prefixes
+
+```asm
+mov r0, dword [g_dword]
+cmp dword [g_dword], 42
+
+mov r0, qword [g_qword]
+add qword [g_qword], r0
+```
+
+---
+
+## Contributing & Testing
+
+This is a one-person educational project. Issues and pull requests are welcome, though response times may vary.
+
+To run the test suite, assemble and execute `mega_test.lasm`:
+```bat
+lasm mega_test.lasm -o mega_test.exe
+mega_test.exe
+```
+Expected output:
+```text
+MEGA_TEST: OK
+```
+
+---
 
 ## License
 
-GNU General Public License v3.0. See [LICENSE](LICENSE).
-
-my telegram: @pirwui
+This project is licensed under the **GNU General Public License v3.0**. See the [LICENSE](LICENSE) file for details.
