@@ -3,7 +3,7 @@
 ![License: GPL-3.0](https://shields.io)
 ![Platform: Windows x64](https://shields.io)
 ![Self-hosted: yes](https://shields.io)
-![Version: 1.1](https://shields.io)
+![Version](https://shields.io)
 
 Self-hosted x86-64 assembler for Windows, written in itself. **No limits.**
 
